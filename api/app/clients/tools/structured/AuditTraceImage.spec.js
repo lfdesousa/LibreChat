@@ -5,8 +5,11 @@
  * resolves them for the custom endpoint.
  */
 const http = require('http');
+const axios = require('axios');
 const { ContentTypes } = require('librechat-data-provider');
 const AuditTraceImage = require('./AuditTraceImage');
+
+const { DEFAULT_TIMEOUT_MS, BFF_TIMEOUT_MS } = AuditTraceImage;
 
 const TOKEN = 'tok-user-access-sentinel';
 const PNG = Buffer.concat([
@@ -47,6 +50,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   delete process.env.AUDITTRACE_BFF_BASE_URL;
+  server.closeAllConnections();
   await new Promise((resolve) => server.close(resolve));
 });
 
@@ -54,18 +58,25 @@ beforeEach(() => {
   received = [];
   delete process.env.AUDITTRACE_IMAGE_MODEL;
   delete process.env.AUDITTRACE_IMAGE_SIZE;
+  delete process.env.AUDITTRACE_IMAGE_TIMEOUT_MS;
   respond = (_req, res) => {
     res.setHeader('content-type', 'application/json');
     res.end(JSON.stringify({ created: 1, data: [{ b64_json: PNG.toString('base64') }] }));
   };
 });
 
-const makeTool = (user, body = { messageId: 'msg-1', conversationId: 'conv-1' }) =>
+/** The client payload (req.body) carries a placeholder id; the run's requestBody carries the real one. */
+const PLACEHOLDER_BODY = { messageId: 'client-placeholder', conversationId: 'client-conv' };
+const RUN_CONFIG = {
+  configurable: { requestBody: { messageId: 'msg-1', conversationId: 'conv-1' } },
+};
+const makeTool = (user, body = PLACEHOLDER_BODY) =>
   new AuditTraceImage({ isAgent: true, req: { user, body } });
+const run = (tool, input, config = RUN_CONFIG) => tool._call(input, undefined, config);
 
 describe('AuditTraceImage', () => {
   it('posts to the BFF /v1/images/generations with the resolved header set and the OpenAI images body', async () => {
-    const [content, artifact] = await makeTool(userWithToken())._call({ prompt: 'a red cube' });
+    const [content, artifact] = await run(makeTool(userWithToken()), { prompt: 'a red cube' });
 
     expect(received).toHaveLength(1);
     const [r] = received;
@@ -95,7 +106,7 @@ describe('AuditTraceImage', () => {
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify({ data: [{ b64_json: JPEG.toString('base64') }] }));
     };
-    const [, artifact] = await makeTool(userWithToken())._call({ prompt: 'x' });
+    const [, artifact] = await run(makeTool(userWithToken()), { prompt: 'x' });
     expect(JSON.parse(received[0].body)).toMatchObject({ model: 'other-model', size: '512x512' });
     expect(artifact.content[0].image_url.url.startsWith('data:image/jpeg;base64,')).toBe(true);
   });
@@ -104,7 +115,7 @@ describe('AuditTraceImage', () => {
     process.env.IMAGE_GEN_OAI_API_KEY = 'provider-key-sentinel';
     process.env.DALLE_API_KEY = 'provider-key-sentinel';
     try {
-      await makeTool(userWithToken())._call({ prompt: 'x' });
+      await run(makeTool(userWithToken()), { prompt: 'x' });
     } finally {
       delete process.env.IMAGE_GEN_OAI_API_KEY;
       delete process.env.DALLE_API_KEY;
@@ -115,7 +126,7 @@ describe('AuditTraceImage', () => {
   });
 
   it('A2: an expired token sends ZERO requests to the BFF and reports that sign-in is required', async () => {
-    const result = await makeTool(userWithToken(nowSec() - 10))._call({ prompt: 'x' });
+    const result = await run(makeTool(userWithToken(nowSec() - 10)), { prompt: 'x' });
     expect(received).toHaveLength(0);
     const text = result[0][0].text;
     expect(text).toMatch(/sign in again/i);
@@ -128,7 +139,7 @@ describe('AuditTraceImage', () => {
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify({ detail: 'Not authenticated' }));
     };
-    const result = await makeTool({ id: 'u1' })._call({ prompt: 'x' });
+    const result = await run(makeTool({ id: 'u1' }), { prompt: 'x' });
     expect(received).toHaveLength(1);
     expect(received[0].headers.authorization).toBeUndefined();
     expect(JSON.stringify(received[0].headers)).not.toContain('{{');
@@ -145,7 +156,7 @@ describe('AuditTraceImage', () => {
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify({ error: { message: 'boom-detail', type: 'x' } }));
     };
-    const result = await makeTool(userWithToken())._call({ prompt: 'x' });
+    const result = await run(makeTool(userWithToken()), { prompt: 'x' });
     expect(result[0][0].text).toMatch(pattern);
     expect(result[1]).toEqual({});
   });
@@ -155,13 +166,13 @@ describe('AuditTraceImage', () => {
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify({ data: [{ url: 'https://elsewhere.example/i.png' }] }));
     };
-    const result = await makeTool(userWithToken())._call({ prompt: 'x' });
+    const result = await run(makeTool(userWithToken()), { prompt: 'x' });
     expect(result[1]).toEqual({});
     expect(JSON.stringify(result)).not.toContain('elsewhere.example');
   });
 
   it('refuses an empty prompt before any request', async () => {
-    await expect(makeTool(userWithToken())._call({ prompt: '' })).rejects.toThrow(/prompt/i);
+    await expect(run(makeTool(userWithToken()), { prompt: '' })).rejects.toThrow(/prompt/i);
     expect(received).toHaveLength(0);
   });
 
@@ -169,12 +180,93 @@ describe('AuditTraceImage', () => {
     const saved = process.env.AUDITTRACE_BFF_BASE_URL;
     process.env.AUDITTRACE_BFF_BASE_URL = 'http://127.0.0.1:1';
     try {
-      const result = await makeTool(userWithToken())._call({ prompt: 'x' });
+      const result = await run(makeTool(userWithToken()), { prompt: 'x' });
       expect(result[0][0].text).toMatch(/image service failed/i);
       expect(JSON.stringify(result)).not.toContain('127.0.0.1');
     } finally {
       process.env.AUDITTRACE_BFF_BASE_URL = saved;
     }
+  });
+
+  it('B1: the header ids come from the run requestBody, not from the client payload placeholder', async () => {
+    const tool = makeTool(userWithToken(), {
+      messageId: 'client-placeholder',
+      conversationId: 'c-x',
+    });
+    await tool.invoke(
+      { prompt: 'x' },
+      { configurable: { requestBody: { messageId: 'resp-1', conversationId: 'conv-resp' } } },
+    );
+    expect(received[0].headers['x-audittrace-message-id']).toBe('resp-1');
+    expect(received[0].headers['x-session-id']).toBe('conv-resp');
+  });
+
+  it('B1: with no run requestBody the tool falls back to req.body', async () => {
+    await run(makeTool(userWithToken()), { prompt: 'x' }, {});
+    expect(received[0].headers['x-audittrace-message-id']).toBe('client-placeholder');
+    expect(received[0].headers['x-session-id']).toBe('client-conv');
+  });
+
+  it('B2: 501 images_not_configured is reported as not available on this deployment', async () => {
+    respond = (_req, res) => {
+      res.statusCode = 501;
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ error: { code: 'images_not_configured', message: 'n/a' } }));
+    };
+    const result = await run(makeTool(userWithToken()), { prompt: 'x' });
+    expect(result[0][0].text).toMatch(/not available on this deployment/i);
+    expect(result[1]).toEqual({});
+  });
+
+  it('B2: a BFF without the route (404) is reported as not available on this deployment', async () => {
+    respond = (_req, res) => {
+      res.statusCode = 404;
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ detail: 'Not Found' }));
+    };
+    const result = await run(makeTool(userWithToken()), { prompt: 'x' });
+    expect(result[0][0].text).toMatch(/not available on this deployment/i);
+  });
+
+  it('B2: other statuses stay distinct (a plain 501 and a 403 are not "not available")', async () => {
+    for (const [status, pattern] of [
+      [501, /image service failed \(501\)/i],
+      [403, /refused the request \(403\)/i],
+    ]) {
+      respond = (_req, res) => {
+        res.statusCode = status;
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ error: { code: 'something_else' } }));
+      };
+      const result = await run(makeTool(userWithToken()), { prompt: 'x' });
+      expect(result[0][0].text).toMatch(pattern);
+      expect(result[0][0].text).not.toMatch(/not available on this deployment/i);
+    }
+  });
+
+  it('A1: the default timeout is strictly above the BFF 120 s and the env value is honoured', async () => {
+    expect(BFF_TIMEOUT_MS).toBe(120000);
+    expect(DEFAULT_TIMEOUT_MS).toBeGreaterThan(BFF_TIMEOUT_MS);
+    const spy = jest.spyOn(axios, 'request');
+    try {
+      await run(makeTool(userWithToken()), { prompt: 'x' });
+      expect(spy.mock.calls[0][0].timeout).toBe(DEFAULT_TIMEOUT_MS);
+      process.env.AUDITTRACE_IMAGE_TIMEOUT_MS = '4321';
+      await run(makeTool(userWithToken()), { prompt: 'x' });
+      expect(spy.mock.calls[1][0].timeout).toBe(4321);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('A1: a client-side timeout is reported as a timeout, not as unreachable', async () => {
+    process.env.AUDITTRACE_IMAGE_TIMEOUT_MS = '50';
+    respond = () => {
+      // never answers; the client aborts and drops the socket
+    };
+    const result = await run(makeTool(userWithToken()), { prompt: 'x' });
+    expect(result[0][0].text).toMatch(/timed out/i);
+    expect(result[0][0].text).not.toMatch(/unreachable/i);
   });
 
   it('only available to agents', () => {

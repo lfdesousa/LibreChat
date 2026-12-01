@@ -22,7 +22,13 @@ const IMAGE_HEADERS = Object.freeze({
 
 const DEFAULT_MODEL = 'flux';
 const DEFAULT_SIZE = '1024x1024';
-const DEFAULT_TIMEOUT_MS = 120000;
+/** The BFF's own upstream budget is 120 s; the tool must outlast it so the BFF's answer (and its row) wins. */
+const BFF_TIMEOUT_MS = 120000;
+const DEFAULT_TIMEOUT_MS = BFF_TIMEOUT_MS + 10000;
+
+const NOT_AVAILABLE_MESSAGE =
+  'Image generation is not available on this deployment. No image was produced.';
+const TIMEOUT_MESSAGE = 'The image service timed out before answering. No image was produced.';
 
 const SIGN_IN_MESSAGE =
   'Image generation needs a valid sign-in and your session has expired or is missing. Ask the user to sign in again, then retry. No image was requested.';
@@ -84,7 +90,12 @@ class AuditTraceImage extends Tool {
     return [[{ type: ContentTypes.TEXT, text: message }], {}];
   }
 
-  async _call({ prompt } = {}) {
+  /**
+   * `config` is the run's RunnableConfig: the chat turns resolve the same header templates against
+   * `configurable.requestBody` (the server-side response message id), never against the client
+   * payload in `req.body`, which carries a placeholder id. `req.body` is the fallback only.
+   */
+  async _call({ prompt } = {}, _runManager, config) {
     if (typeof prompt !== 'string' || prompt.trim() === '') {
       throw new Error('Missing required field: prompt');
     }
@@ -94,7 +105,7 @@ class AuditTraceImage extends Tool {
       headers = resolveHeaders({
         headers: { ...IMAGE_HEADERS },
         user: this.req?.user,
-        body: this.req?.body,
+        body: config?.configurable?.requestBody ?? this.req?.body,
         stripUnresolved: true,
       });
     } catch (error) {
@@ -128,11 +139,20 @@ class AuditTraceImage extends Tool {
     } catch (error) {
       // The transport error names the BFF host: it stays in the server log, never in the tool result.
       logger.error('[AuditTraceImage] image request failed', { code: error?.code });
+      if (error?.code === 'ECONNABORTED' || error?.code === 'ETIMEDOUT') {
+        return this.text(TIMEOUT_MESSAGE);
+      }
       return this.text('The image service failed (unreachable). No image was produced.');
     }
 
     if (response.status === 401) {
       return this.text(SIGN_IN_MESSAGE);
+    }
+    if (
+      response.status === 404 ||
+      (response.status === 501 && response.data?.error?.code === 'images_not_configured')
+    ) {
+      return this.text(NOT_AVAILABLE_MESSAGE);
     }
     if (response.status >= 400 && response.status < 500) {
       return this.text(
@@ -161,3 +181,5 @@ class AuditTraceImage extends Tool {
 
 module.exports = AuditTraceImage;
 module.exports.IMAGE_HEADERS = IMAGE_HEADERS;
+module.exports.DEFAULT_TIMEOUT_MS = DEFAULT_TIMEOUT_MS;
+module.exports.BFF_TIMEOUT_MS = BFF_TIMEOUT_MS;
