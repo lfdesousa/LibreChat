@@ -2667,6 +2667,7 @@ export const imageGenTools = new Set([
   'dall-e',
   'stable-diffusion',
   'flux',
+  'audittrace_image',
   'gemini_image_gen',
 ]);
 

@@ -92,7 +92,7 @@ const { ASK_USER_QUESTION_TOOL_NAME } = require('@librechat/api');
 const { User } = require('~/db/models');
 const PluginService = require('~/server/services/PluginService');
 const { validateTools, loadTools, loadToolWithAuth } = require('./handleTools');
-const { StructuredSD, availableTools, DALLE3 } = require('../');
+const { StructuredSD, availableTools, DALLE3, AuditTraceImage } = require('../');
 
 describe('Tool Handlers', () => {
   let mongoServer;
@@ -353,6 +353,20 @@ describe('Tool Handlers', () => {
       const structuredTool = await toolFunctions['stable-diffusion']();
       expect(structuredTool).toBeInstanceOf(StructuredSD);
       delete process.env.SD_WEBUI_URL;
+    });
+
+    it('loads audittrace_image for an agent with no auth field and no provider key', async () => {
+      const toolFunctions = await loadTools({
+        user: fakeUser._id,
+        agent: { id: 'agent_x' },
+        tools: ['audittrace_image'],
+        functions: true,
+        returnMap: true,
+        options: { req: { user: { id: 'u1' }, body: {} } },
+      });
+      const tool = await toolFunctions['audittrace_image']();
+      expect(tool).toBeInstanceOf(AuditTraceImage);
+      expect(tool.name).toBe('audittrace_image');
     });
 
     it('loads the ask_user_question tool when not returning a map', async () => {

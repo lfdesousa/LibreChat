@@ -32,22 +32,48 @@ export type TEvidenceServiceReader = {
   basis?: string;
 };
 
+export type TEvidenceOutputImage = {
+  index?: number;
+  mime?: string;
+  bytes?: number;
+  sha256?: string;
+};
+
+export type TEvidenceOutputMedia = {
+  images?: TEvidenceOutputImage[];
+  upstream_host?: string;
+};
+
+export type TEvidenceInteraction = {
+  id?: number;
+  trace_id?: string;
+  model?: string;
+  timestamp?: string;
+  duration_ms?: number | null;
+  prompt_tokens?: number | null;
+  completion_tokens?: number | null;
+  status?: string;
+  failure_class?: string | null;
+  event_class?: string | null;
+  question?: string | null;
+  input_media?: { count?: number; items?: TEvidenceInputMediaItem[] } | null;
+  output_media?: TEvidenceOutputMedia | null;
+};
+
+/** One audit row of the turn: the same two objects the top level carries for the newest row. */
+export type TEvidenceRow = {
+  interaction?: TEvidenceInteraction;
+  integrity?: { content_hash?: string | null; recomputed?: string | null };
+};
+
 export type TEvidenceV1 = {
   contract?: string;
   lookup?: { by?: string; value?: string; candidates?: number };
-  interaction?: {
-    id?: number;
-    trace_id?: string;
-    model?: string;
-    timestamp?: string;
-    duration_ms?: number | null;
-    prompt_tokens?: number | null;
-    completion_tokens?: number | null;
-    status?: string;
-    failure_class?: string | null;
-    input_media?: { count?: number; items?: TEvidenceInputMediaItem[] } | null;
-  };
+  interaction?: TEvidenceInteraction;
   integrity?: { content_hash?: string | null; recomputed?: string | null };
+  /** Every audit row of the turn, id ascending, newest 50 (a turn with a tool call and an image has three). */
+  rows?: TEvidenceRow[];
+  rows_truncated?: boolean;
   tool_calls?: TEvidenceToolCall[];
   sources?: { status?: string; items?: TEvidenceSourceItem[] };
   visibility?: {

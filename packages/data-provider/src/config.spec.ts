@@ -4,6 +4,7 @@ import {
   bedrockModels,
   configSchema,
   excludedKeys,
+  imageGenTools,
   resolveEndpointType,
   webSearchSchema,
 } from './config';
@@ -909,5 +910,11 @@ describe('bedrockModels defaults', () => {
   it('keeps Opus 5 available as a global profile', () => {
     expect(bedrockModels).toContain('global.anthropic.claude-opus-5');
     expect(bedrockModels).not.toContain('anthropic.claude-opus-5');
+  });
+});
+
+describe('imageGenTools', () => {
+  it('includes audittrace_image so the agent wrapper reads its [content, artifact] result', () => {
+    expect(imageGenTools.has('audittrace_image')).toBe(true);
   });
 });

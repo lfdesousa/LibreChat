@@ -65,6 +65,20 @@ export const dalle3Schema: ExtendedJsonSchema = {
   required: ['prompt', 'style', 'quality', 'size'],
 };
 
+/** AuditTrace image tool JSON schema (images through the audited BFF) */
+export const auditTraceImageSchema: ExtendedJsonSchema = {
+  type: 'object',
+  properties: {
+    prompt: {
+      type: 'string',
+      maxLength: 4000,
+      description:
+        'A detailed text description of the image to generate, in English, up to 4000 characters.',
+    },
+  },
+  required: ['prompt'],
+};
+
 /** Flux API tool JSON schema */
 export const fluxApiSchema: ExtendedJsonSchema = {
   type: 'object',
@@ -343,6 +357,13 @@ export const toolDefinitions: Record<string, ToolRegistryDefinition> = {
     - Create only one image, without repeating or listing descriptions outside the "prompts" field.
     - Maintains the original intent of the description, with parameters for image style, quality, and size to tailor the output.`,
     schema: dalle3Schema,
+    toolType: 'builtin',
+  },
+  audittrace_image: {
+    name: 'audittrace_image',
+    description:
+      'Generate an image from a text description. Create one image per call, and do not repeat the description outside the "prompt" field.',
+    schema: auditTraceImageSchema,
     toolType: 'builtin',
   },
   flux: {

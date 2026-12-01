@@ -39,6 +39,7 @@ const {
   // Structured Tools
   DALLE3,
   FluxAPI,
+  AuditTraceImage,
   OpenWeather,
   StructuredSD,
   StructuredACS,
@@ -207,6 +208,7 @@ const loadTools = async ({
 }) => {
   const toolConstructors = {
     flux: FluxAPI,
+    audittrace_image: AuditTraceImage,
     calculator: Calculator,
     google: GoogleSearchAPI,
     open_weather: OpenWeather,
@@ -287,6 +289,7 @@ const loadTools = async ({
 
   const toolOptions = {
     flux: imageGenOptions,
+    audittrace_image: imageGenOptions,
     dalle: imageGenOptions,
     'stable-diffusion': imageGenOptions,
     gemini_image_gen: imageGenOptions,

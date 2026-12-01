@@ -1539,5 +1539,14 @@
   "com_evidence_visibility_service": "Lu par le rôle de service {{role}} pour {{purpose}} ; {{operator}} peuvent lire la table.",
   "com_evidence_visibility_service_unverified": "Lecteurs de service de cet enregistrement : non vérifiés (gérés par l'opérateur).",
   "com_evidence_visibility_operator": "{{operator}} peuvent lire la table.",
-  "com_evidence_visibility_service_only": "Lu par le rôle de service {{role}} pour {{purpose}}."
+  "com_evidence_visibility_service_only": "Lu par le rôle de service {{role}} pour {{purpose}}.",
+  "com_evidence_rows": "Enregistrements de ce tour",
+  "com_evidence_row_heading": "Enregistrement {{position}} sur {{total}}",
+  "com_evidence_row_kind_image": "Génération d'image",
+  "com_evidence_row_kind_chat": "Conversation",
+  "com_evidence_rows_truncated": "Seuls les {{shown}} enregistrements les plus récents sur {{total}} de ce tour sont affichés ; des enregistrements plus anciens existent.",
+  "com_evidence_rows_truncated_unknown": "Seuls les {{shown}} enregistrements les plus récents de ce tour sont affichés ; des enregistrements plus anciens existent.",
+  "com_evidence_prompt": "Invite",
+  "com_evidence_upstream_host": "Hôte du service d'image",
+  "com_evidence_output_images": "Images générées"
 }
