@@ -150,7 +150,7 @@
     "name": "AuditTrace Image",
     "pluginKey": "audittrace_image",
     "description": "Generate images through the audited AuditTrace image service. Uses your own sign-in; no provider key is configured here.",
-    "icon": "assets/bfl-ai.svg",
+    "icon": "assets/allaboutdata.svg",
     "agentsOnly": true,
     "authConfig": []
   },
