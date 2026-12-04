@@ -2567,5 +2567,14 @@
   "com_evidence_visibility_service": "Read by the service role {{role}} for {{purpose}}; {{operator}} can read the table.",
   "com_evidence_visibility_service_unverified": "Service readers of this record: unverified (operator-managed).",
   "com_evidence_visibility_operator": "{{operator}} can read the table.",
-  "com_evidence_visibility_service_only": "Read by the service role {{role}} for {{purpose}}."
+  "com_evidence_visibility_service_only": "Read by the service role {{role}} for {{purpose}}.",
+  "com_evidence_rows": "Records of this turn",
+  "com_evidence_row_heading": "Record {{position}} of {{total}}",
+  "com_evidence_row_kind_image": "Image generation",
+  "com_evidence_row_kind_chat": "Chat",
+  "com_evidence_rows_truncated": "Only the newest {{shown}} of {{total}} records of this turn are shown; older records exist.",
+  "com_evidence_rows_truncated_unknown": "Only the newest {{shown}} records of this turn are shown; older records exist.",
+  "com_evidence_prompt": "Prompt",
+  "com_evidence_upstream_host": "Image service host",
+  "com_evidence_output_images": "Generated images"
 }

@@ -165,6 +165,18 @@ describe('audittraceEvidence route', () => {
       expect(response.body).toEqual(fixture);
     });
 
+    it('relays a rows[] document (image turn, truncated) unchanged, additive keys included', async () => {
+      const fixture = JSON.parse(readFixture(V3));
+      const row = {
+        interaction: { ...fixture.interaction, id: 9, event_class: 'image_gen' },
+        integrity: fixture.integrity,
+      };
+      const document = { ...fixture, rows: [row, row, row], rows_truncated: true };
+      mockAxiosRequest.mockResolvedValue({ status: 200, data: document });
+      const response = await request(buildApp()).get('/api/audittrace/evidence/messages/abc');
+      expect(response.body).toEqual(document);
+    });
+
     it('does not expose any write verb', async () => {
       for (const verb of ['post', 'put', 'patch', 'delete']) {
         const response = await request(buildApp())[verb]('/api/audittrace/evidence/messages/abc');

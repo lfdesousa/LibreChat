@@ -147,6 +147,14 @@
     ]
   },
   {
+    "name": "AuditTrace Image",
+    "pluginKey": "audittrace_image",
+    "description": "Generate images through the audited AuditTrace image service. Uses your own sign-in; no provider key is configured here.",
+    "icon": "assets/allaboutdata.svg",
+    "agentsOnly": true,
+    "authConfig": []
+  },
+  {
     "name": "Flux",
     "pluginKey": "flux",
     "description": "Generate images using text with the Flux API.",

@@ -1,5 +1,6 @@
 import type { TEvidenceV1 } from '~/data-provider/Evidence';
 import { imageItems, integrityLabelKey } from './evidenceModel';
+import RowsSection from './RowsSection';
 import { useLocalize } from '~/hooks';
 
 function Row({ label, value }: { label: string; value: string | number }) {
@@ -107,6 +108,8 @@ export default function ReconstructTab({ data }: { data: TEvidenceV1 }) {
           </ul>
         )}
       </section>
+
+      <RowsSection data={data} />
 
       {images.length > 0 && (
         <section>

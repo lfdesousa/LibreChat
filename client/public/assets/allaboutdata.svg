@@ -1,0 +1,23 @@
+<svg width="512" height="512" viewBox="0 0 512 512" xmlns="http://www.w3.org/2000/svg">
+  <rect width="512" height="512" fill="#050505"/>
+  
+  <g transform="translate(256, 256) scale(0.8)">
+    <circle cx="0" cy="0" r="60" fill="#F59E0B"/>
+    
+    <circle cx="0" cy="-180" r="40" fill="#F59E0B"/>
+    <circle cx="156" cy="-90" r="40" fill="#F59E0B"/>
+    <circle cx="156" cy="90" r="40" fill="#F59E0B"/>
+    <circle cx="0" cy="180" r="40" fill="#F59E0B"/>
+    <circle cx="-156" cy="90" r="40" fill="#F59E0B"/>
+    <circle cx="-156" cy="-90" r="40" fill="#F59E0B"/>
+    
+    <path d="M0 -60 L0 -180" stroke="#F59E0B" stroke-width="20"/>
+    <path d="M52 -30 L156 -90" stroke="#F59E0B" stroke-width="20"/>
+    <path d="M52 30 L156 90" stroke="#F59E0B" stroke-width="20"/>
+    <path d="M0 60 L0 180" stroke="#F59E0B" stroke-width="20"/>
+    <path d="M-52 30 L-156 90" stroke="#F59E0B" stroke-width="20"/>
+    <path d="M-52 -30 L-156 -90" stroke="#F59E0B" stroke-width="20"/>
+    
+    <path d="M0 -180 L156 -90 L156 90 L0 180 L-156 90 L-156 -90 Z" fill="none" stroke="#F59E0B" stroke-width="10" opacity="0.5"/>
+  </g>
+</svg>
