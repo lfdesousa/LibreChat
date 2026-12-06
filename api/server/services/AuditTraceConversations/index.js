@@ -202,6 +202,9 @@ const {
 // directly rather than composing `deleteById`/`deleteByIds`.
 const { TOOL_FAVORITE_SOVEREIGN_METHOD_BINDERS } = require('../AuditTraceToolFavorites');
 
+// F32b r4: message search served from the sovereign store (see ./search.js).
+const { SEARCH_SOVEREIGN_METHOD_BINDERS } = require('./search');
+
 const COLLECT_ALL_PAGE_SIZE = 100;
 const DEFAULT_MESSAGES_BY_CURSOR_LIMIT = 25;
 
@@ -887,6 +890,7 @@ const ALL_SOVEREIGN_METHOD_BINDERS = {
   ...FILE_SOVEREIGN_METHOD_BINDERS,
   ...CONVERSATION_TAG_SOVEREIGN_METHOD_BINDERS,
   ...TOOL_FAVORITE_SOVEREIGN_METHOD_BINDERS,
+  ...SEARCH_SOVEREIGN_METHOD_BINDERS,
 };
 
 /**
