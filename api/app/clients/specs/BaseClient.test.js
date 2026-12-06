@@ -1504,6 +1504,28 @@ describe('BaseClient', () => {
       );
     });
 
+    test('token calibration update carries conversationId so the sovereign store can route it', async () => {
+      const { updateMessage } = require('~/models');
+      updateMessage.mockClear();
+      TestClient.options.req = { user: { id: 'user-1' } };
+      TestClient.contextMeta = { calibrationRatio: 2 };
+      TestClient.buildMessages = jest.fn(async (messages) => ({
+        prompt: [{ role: 'user', content: 'Hello, world!' }],
+        tokenCountMap: { [messages[messages.length - 1].messageId]: 10 },
+      }));
+
+      const response = await TestClient.sendMessage('Hello, world!', {
+        conversationId: 'convo-calibration',
+      });
+
+      expect(updateMessage).toHaveBeenCalledWith('user-1', {
+        conversationId: 'convo-calibration',
+        messageId: expect.any(String),
+        tokenCount: 20,
+      });
+      expect(response.conversationId).toBe('convo-calibration');
+    });
+
     test('saveMessageToDatabase is called with the correct arguments', async () => {
       const saveOptions = TestClient.getSaveOptions();
       const user = {};

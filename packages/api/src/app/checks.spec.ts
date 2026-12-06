@@ -7,12 +7,13 @@ jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
   logger: {
     debug: jest.fn(),
+    info: jest.fn(),
     warn: jest.fn(),
   },
 }));
 
 import { handleRateLimits } from './limits';
-import { checkWebSearchConfig } from './checks';
+import { checkHealth, checkWebSearchConfig } from './checks';
 import { logger } from '@librechat/data-schemas';
 import { extractVariableName as extract } from 'librechat-data-provider';
 
@@ -366,5 +367,55 @@ describe('handleRateLimits', () => {
 
     expect(process.env.AGENT_EVENT_USER_MAX).toEqual('80');
     expect(process.env.AGENT_EVENT_USER_WINDOW).toEqual('2');
+  });
+});
+
+describe('checkHealth', () => {
+  const originalEnv = process.env;
+  let fetchSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    process.env = { ...originalEnv };
+    fetchSpy = jest.spyOn(globalThis, 'fetch');
+  });
+
+  afterEach(() => {
+    process.env = originalEnv;
+    fetchSpy.mockRestore();
+  });
+
+  it.each([undefined, ''])('skips the RAG health fetch when RAG_API_URL is %p', async (value) => {
+    if (value === undefined) {
+      delete process.env.RAG_API_URL;
+    } else {
+      process.env.RAG_API_URL = value;
+    }
+
+    await checkHealth();
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(logger.warn).not.toHaveBeenCalled();
+    expect(logger.debug).toHaveBeenCalledWith(expect.stringContaining('RAG API not configured'));
+  });
+
+  it('still fetches /health and logs info when RAG_API_URL is set and reachable', async () => {
+    process.env.RAG_API_URL = 'http://rag.test:8000';
+    fetchSpy.mockResolvedValue({ ok: true, status: 200 } as Response);
+
+    await checkHealth();
+
+    expect(fetchSpy).toHaveBeenCalledWith('http://rag.test:8000/health');
+    expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('http://rag.test:8000'));
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('still warns when RAG_API_URL is set and unreachable', async () => {
+    process.env.RAG_API_URL = 'http://rag.test:8000';
+    fetchSpy.mockRejectedValue(new Error('down'));
+
+    await checkHealth();
+
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('http://rag.test:8000'));
   });
 });

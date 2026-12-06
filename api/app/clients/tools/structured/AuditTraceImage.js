@@ -36,18 +36,28 @@ const SIGN_IN_MESSAGE =
 const displayMessage =
   "The tool displayed an image. All generated images are already plainly visible, so don't repeat the descriptions in detail. Do not list download links as they are available in the UI already. The user may download the images by clicking on them, but do not mention anything about downloading to the user.";
 
-const auditTraceImageJsonSchema = {
-  type: 'object',
-  properties: {
-    prompt: {
-      type: 'string',
-      maxLength: 4000,
-      description:
-        'A detailed text description of the image to generate, in English, up to 4000 characters.',
+/** The provider rejects longer prompts (FLUX: 400); the model is told the limit, never truncated. */
+const DEFAULT_MAX_PROMPT_CHARS = 400;
+
+/** AUDITTRACE_IMAGE_MAX_PROMPT_CHARS as an integer > 0; anything else falls back to the default. */
+function resolveMaxPromptChars() {
+  const parsed = Number(process.env.AUDITTRACE_IMAGE_MAX_PROMPT_CHARS);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : DEFAULT_MAX_PROMPT_CHARS;
+}
+
+function buildJsonSchema(maxChars) {
+  return {
+    type: 'object',
+    properties: {
+      prompt: {
+        type: 'string',
+        maxLength: maxChars,
+        description: `A detailed text description of the image to generate, in English, at most ${maxChars} characters.`,
+      },
     },
-  },
-  required: ['prompt'],
-};
+    required: ['prompt'],
+  };
+}
 
 /** MIME by magic bytes (JPEG, PNG, WebP), as the audit row records it; PNG when unknown. */
 function sniffMime(buffer) {
@@ -74,15 +84,14 @@ class AuditTraceImage extends Tool {
     /** Maps the [content, artifact] tuple to ToolMessage fields. */
     this.responseFormat = 'content_and_artifact';
     this.name = 'audittrace_image';
-    this.description =
-      'Generate an image from a text description. Create one image per call, and do not repeat the description outside the "prompt" field.';
-    this.description_for_model =
-      'Use audittrace_image to create an image from a text description. One image per call. The prompt must be in English and describe the image in concrete detail.';
-    this.schema = auditTraceImageJsonSchema;
+    this.maxPromptChars = resolveMaxPromptChars();
+    this.description = `Generate an image from a text description. Create one image per call, and do not repeat the description outside the "prompt" field. The prompt must be at most ${this.maxPromptChars} characters.`;
+    this.description_for_model = `Use audittrace_image to create an image from a text description. One image per call. The prompt must be in English, describe the image in concrete detail, and be at most ${this.maxPromptChars} characters.`;
+    this.schema = buildJsonSchema(this.maxPromptChars);
   }
 
   static get jsonSchema() {
-    return auditTraceImageJsonSchema;
+    return buildJsonSchema(resolveMaxPromptChars());
   }
 
   /** A message the model relays to the user; never an image. */
@@ -98,6 +107,11 @@ class AuditTraceImage extends Tool {
   async _call({ prompt } = {}, _runManager, config) {
     if (typeof prompt !== 'string' || prompt.trim() === '') {
       throw new Error('Missing required field: prompt');
+    }
+    if (prompt.trim().length > this.maxPromptChars) {
+      return this.text(
+        `The prompt is longer than ${this.maxPromptChars} characters; shorten it and call again.`,
+      );
     }
 
     let headers;

@@ -535,7 +535,7 @@ router.put('/:conversationId/:messageId', messageMutationMiddleware, async (req,
     const { conversationId, messageId } = req.params;
     const message = (
       await db.getMessages(
-        { messageId, user: req.user.id },
+        { conversationId, messageId, user: req.user.id },
         'conversationId content tokenCount quotes isCreatedByUser userSubmittedPaths',
       )
     )?.[0];
@@ -569,6 +569,7 @@ router.put('/:conversationId/:messageId', messageMutationMiddleware, async (req,
       });
       const tokenCount = await countTokens(textToCount, model);
       const result = await db.updateMessage(req?.user?.id, {
+        conversationId,
         messageId,
         text,
         tokenCount,
@@ -623,6 +624,7 @@ router.put('/:conversationId/:messageId', messageMutationMiddleware, async (req,
     }
 
     const result = await db.updateMessage(req?.user?.id, {
+      conversationId,
       messageId,
       content: updatedContent,
       tokenCount,
@@ -657,9 +659,17 @@ router.put(
         return res.status(400).json({ error: 'Invalid feedback' });
       }
 
+      const message = (
+        await db.getMessages({ conversationId, messageId, user: req.user.id }, 'conversationId')
+      )?.[0];
+      if (!message || message.conversationId !== conversationId) {
+        return res.status(404).json({ error: 'Message not found' });
+      }
+
       const updatedMessage = await db.updateMessage(
         req?.user?.id,
         {
+          conversationId,
           messageId,
           feedback: feedbackResult?.data ?? null,
         },
