@@ -1,4 +1,9 @@
 import { WebSearchToolDefinition, CalculatorToolDefinition } from '@librechat/agents';
+import {
+  buildAuditTraceImageSchema,
+  buildAuditTraceImageDescription,
+  resolveImageMaxPromptChars,
+} from './auditTraceImage';
 import type { ExtendedJsonSchema } from './schema';
 import { AskUserQuestionToolDefinition } from '~/agents/hitl/askUserQuestionTool';
 import { geminiToolkit } from '~/tools/toolkits/gemini';
@@ -63,20 +68,6 @@ export const dalle3Schema: ExtendedJsonSchema = {
     },
   },
   required: ['prompt', 'style', 'quality', 'size'],
-};
-
-/** AuditTrace image tool JSON schema (images through the audited BFF) */
-export const auditTraceImageSchema: ExtendedJsonSchema = {
-  type: 'object',
-  properties: {
-    prompt: {
-      type: 'string',
-      maxLength: 4000,
-      description:
-        'A detailed text description of the image to generate, in English, up to 4000 characters.',
-    },
-  },
-  required: ['prompt'],
 };
 
 /** Flux API tool JSON schema */
@@ -359,11 +350,15 @@ export const toolDefinitions: Record<string, ToolRegistryDefinition> = {
     schema: dalle3Schema,
     toolType: 'builtin',
   },
+  /** Getters: the limit is read from the environment each time the model is handed the definition. */
   audittrace_image: {
     name: 'audittrace_image',
-    description:
-      'Generate an image from a text description. Create one image per call, and do not repeat the description outside the "prompt" field.',
-    schema: auditTraceImageSchema,
+    get description() {
+      return buildAuditTraceImageDescription(resolveImageMaxPromptChars());
+    },
+    get schema() {
+      return buildAuditTraceImageSchema(resolveImageMaxPromptChars());
+    },
     toolType: 'builtin',
   },
   flux: {
