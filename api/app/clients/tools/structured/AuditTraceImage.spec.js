@@ -59,6 +59,7 @@ beforeEach(() => {
   delete process.env.AUDITTRACE_IMAGE_MODEL;
   delete process.env.AUDITTRACE_IMAGE_SIZE;
   delete process.env.AUDITTRACE_IMAGE_TIMEOUT_MS;
+  delete process.env.AUDITTRACE_IMAGE_MAX_PROMPT_CHARS;
   respond = (_req, res) => {
     res.setHeader('content-type', 'application/json');
     res.end(JSON.stringify({ created: 1, data: [{ b64_json: PNG.toString('base64') }] }));
@@ -267,6 +268,61 @@ describe('AuditTraceImage', () => {
     const result = await run(makeTool(userWithToken()), { prompt: 'x' });
     expect(result[0][0].text).toMatch(/timed out/i);
     expect(result[0][0].text).not.toMatch(/unreachable/i);
+  });
+
+  describe('F36: prompt length cap', () => {
+    const textOf = (result) => result[0][0].text;
+
+    it('states the default cap of 400 in the schema and both descriptions', () => {
+      const tool = makeTool(userWithToken());
+      expect(tool.schema.properties.prompt.maxLength).toBe(400);
+      expect(tool.schema.properties.prompt.description).toMatch(/at most 400 characters/);
+      expect(tool.description).toMatch(/at most 400 characters/);
+      expect(tool.description_for_model).toMatch(/at most 400 characters/);
+      expect(AuditTraceImage.jsonSchema.properties.prompt.maxLength).toBe(400);
+    });
+
+    it('takes the cap from AUDITTRACE_IMAGE_MAX_PROMPT_CHARS', () => {
+      process.env.AUDITTRACE_IMAGE_MAX_PROMPT_CHARS = '250';
+      const tool = makeTool(userWithToken());
+      expect(tool.schema.properties.prompt.maxLength).toBe(250);
+      expect(tool.description_for_model).toMatch(/at most 250 characters/);
+    });
+
+    it.each(['abc', '0', '-5', '', '12.5'])('falls back to 400 for the invalid value %p', (v) => {
+      process.env.AUDITTRACE_IMAGE_MAX_PROMPT_CHARS = v;
+      expect(makeTool(userWithToken()).schema.properties.prompt.maxLength).toBe(400);
+    });
+
+    it('refuses a longer prompt without calling the BFF and without truncating', async () => {
+      const result = await run(makeTool(userWithToken()), { prompt: 'x'.repeat(401) });
+      expect(textOf(result)).toBe(
+        'The prompt is longer than 400 characters; shorten it and call again.',
+      );
+      expect(result[1]).toEqual({});
+      expect(received).toHaveLength(0);
+    });
+
+    it('sends a prompt of exactly the cap in full', async () => {
+      const prompt = 'y'.repeat(400);
+      await run(makeTool(userWithToken()), { prompt });
+      expect(received).toHaveLength(1);
+      expect(JSON.parse(received[0].body).prompt).toBe(prompt);
+    });
+
+    it('sends a prompt longer than the default in full when the configured cap allows it', async () => {
+      process.env.AUDITTRACE_IMAGE_MAX_PROMPT_CHARS = '500';
+      const prompt = 'w'.repeat(450);
+      await run(makeTool(userWithToken()), { prompt });
+      expect(JSON.parse(received[0].body).prompt).toBe(prompt);
+    });
+
+    it('applies the configured cap to the runtime check', async () => {
+      process.env.AUDITTRACE_IMAGE_MAX_PROMPT_CHARS = '10';
+      const result = await run(makeTool(userWithToken()), { prompt: 'z'.repeat(11) });
+      expect(textOf(result)).toMatch(/longer than 10 characters/);
+      expect(received).toHaveLength(0);
+    });
   });
 
   it('only available to agents', () => {
