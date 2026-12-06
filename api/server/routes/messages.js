@@ -143,20 +143,31 @@ router.get('/', async (req, res) => {
 
       const result = await db.getConvosQueried(req.user.id, messages, cursor);
 
-      const messageIds = [];
       const cleanedMessages = [];
       for (let i = 0; i < messages.length; i++) {
         let message = messages[i];
         if (result.convoMap[message.conversationId]) {
-          messageIds.push(message.messageId);
           cleanedMessages.push(message);
         }
       }
 
-      const dbMessages = await db.getMessages({
-        user,
-        messageId: { $in: messageIds },
-      });
+      // The sovereign store reads messages per conversation (it rejects a filter without
+      // conversationId), so look the hits up one conversation at a time; the Mongo result is the same.
+      const idsByConversation = new Map();
+      for (const message of cleanedMessages) {
+        const ids = idsByConversation.get(message.conversationId) ?? [];
+        ids.push(message.messageId);
+        idsByConversation.set(message.conversationId, ids);
+      }
+      const dbMessages = [];
+      for (const [hitConversationId, ids] of idsByConversation) {
+        const found = await db.getMessages({
+          user,
+          conversationId: hitConversationId,
+          messageId: { $in: ids },
+        });
+        dbMessages.push(...found);
+      }
 
       const dbMessageMap = {};
       for (const dbMessage of dbMessages) {
