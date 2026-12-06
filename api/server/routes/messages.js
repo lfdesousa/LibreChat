@@ -535,7 +535,7 @@ router.put('/:conversationId/:messageId', messageMutationMiddleware, async (req,
     const { conversationId, messageId } = req.params;
     const message = (
       await db.getMessages(
-        { messageId, user: req.user.id },
+        { conversationId, messageId, user: req.user.id },
         'conversationId content tokenCount quotes isCreatedByUser userSubmittedPaths',
       )
     )?.[0];
@@ -660,7 +660,7 @@ router.put(
       }
 
       const message = (
-        await db.getMessages({ messageId, user: req.user.id }, 'conversationId')
+        await db.getMessages({ conversationId, messageId, user: req.user.id }, 'conversationId')
       )?.[0];
       if (!message || message.conversationId !== conversationId) {
         return res.status(404).json({ error: 'Message not found' });

@@ -190,7 +190,7 @@ describe('PUT /:conversationId/:messageId/feedback', () => {
     expect(response.status).toBe(404);
     expect(response.body).toEqual({ error: 'Message not found' });
     expect(getMessages).toHaveBeenCalledWith(
-      { messageId: 'msgA', user: 'user-1' },
+      { conversationId: 'convB', messageId: 'msgA', user: 'user-1' },
       'conversationId',
     );
     expect(updateMessage).not.toHaveBeenCalled();
