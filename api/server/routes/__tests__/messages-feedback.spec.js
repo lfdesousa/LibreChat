@@ -68,7 +68,7 @@ jest.mock('~/db/models', () => ({
 describe('PUT /:conversationId/:messageId/feedback', () => {
   let app;
   const { sendFeedbackScore, requireFeedbackEnabled } = require('@librechat/api');
-  const { updateMessage } = require('~/models');
+  const { updateMessage, getMessages } = require('~/models');
 
   beforeAll(() => {
     const messagesRouter = require('../messages');
@@ -85,6 +85,7 @@ describe('PUT /:conversationId/:messageId/feedback', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     requireFeedbackEnabled.mockImplementation((req, res, next) => next());
+    getMessages.mockResolvedValue([{ messageId: 'message-1', conversationId: 'conversation-1' }]);
     updateMessage.mockImplementation((userId, { messageId, feedback }) =>
       Promise.resolve({
         messageId,
@@ -177,5 +178,33 @@ describe('PUT /:conversationId/:messageId/feedback', () => {
       { conversationId: 'conversation-1', messageId: 'message-1', feedback: null },
       { context: 'updateFeedback' },
     );
+  });
+
+  it('returns 404 and does not write when the message belongs to another conversation', async () => {
+    getMessages.mockResolvedValue([{ messageId: 'msgA', conversationId: 'convA' }]);
+
+    const response = await request(app)
+      .put('/api/messages/convB/msgA/feedback')
+      .send({ feedback: { rating: 'thumbsUp', tag: 'accurate_reliable' } });
+
+    expect(response.status).toBe(404);
+    expect(response.body).toEqual({ error: 'Message not found' });
+    expect(getMessages).toHaveBeenCalledWith(
+      { messageId: 'msgA', user: 'user-1' },
+      'conversationId',
+    );
+    expect(updateMessage).not.toHaveBeenCalled();
+    expect(sendFeedbackScore).not.toHaveBeenCalled();
+  });
+
+  it('returns 404 and does not write when the message does not exist', async () => {
+    getMessages.mockResolvedValue([]);
+
+    const response = await request(app)
+      .put('/api/messages/conversation-1/message-1/feedback')
+      .send({ feedback: { rating: 'thumbsUp', tag: 'accurate_reliable' } });
+
+    expect(response.status).toBe(404);
+    expect(updateMessage).not.toHaveBeenCalled();
   });
 });

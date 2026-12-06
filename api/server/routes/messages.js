@@ -659,6 +659,13 @@ router.put(
         return res.status(400).json({ error: 'Invalid feedback' });
       }
 
+      const message = (
+        await db.getMessages({ messageId, user: req.user.id }, 'conversationId')
+      )?.[0];
+      if (!message || message.conversationId !== conversationId) {
+        return res.status(404).json({ error: 'Message not found' });
+      }
+
       const updatedMessage = await db.updateMessage(
         req?.user?.id,
         {
