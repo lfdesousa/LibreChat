@@ -13,6 +13,9 @@ const {
 } = require('@librechat/api');
 const { toolkits } = require('~/app/clients/tools/manifest');
 
+/** Test files live next to the tools; they use jest globals and must never be required at runtime. */
+const TEST_FILE_PATTERN = /\.(spec|test)\.js$/;
+
 /**
  * Loads and formats tools from the specified tool directory.
  *
@@ -42,7 +45,11 @@ function loadAndFormatTools({ directory, adminFilter = [], adminIncluded = [] })
 
   for (const file of files) {
     const filePath = path.join(directory, file);
-    if (!file.endsWith('.js') || (filter.has(file) && included.size === 0)) {
+    if (
+      !file.endsWith('.js') ||
+      TEST_FILE_PATTERN.test(file) ||
+      (filter.has(file) && included.size === 0)
+    ) {
       continue;
     }
 
