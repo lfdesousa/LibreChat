@@ -45,14 +45,23 @@ function resolveMaxPromptChars() {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : DEFAULT_MAX_PROMPT_CHARS;
 }
 
+/** The limit in words the model can count: roughly 7 characters per word. */
+function limitInWords(maxChars) {
+  return `at most ${maxChars} characters (about ${Math.floor(maxChars / 7)} words, two or three short sentences)`;
+}
+
+/**
+ * No `maxLength` here on purpose (F36b): LangChain validates the schema before `_call` and answers
+ * the model with the generic "Received tool input did not match expected schema", which hides the
+ * limit. The limit is stated in words, and `_call` refuses with the measured length instead.
+ */
 function buildJsonSchema(maxChars) {
   return {
     type: 'object',
     properties: {
       prompt: {
         type: 'string',
-        maxLength: maxChars,
-        description: `A detailed text description of the image to generate, in English, at most ${maxChars} characters.`,
+        description: `A detailed text description of the image to generate, in English, ${limitInWords(maxChars)}.`,
       },
     },
     required: ['prompt'],
@@ -85,8 +94,8 @@ class AuditTraceImage extends Tool {
     this.responseFormat = 'content_and_artifact';
     this.name = 'audittrace_image';
     this.maxPromptChars = resolveMaxPromptChars();
-    this.description = `Generate an image from a text description. Create one image per call, and do not repeat the description outside the "prompt" field. The prompt must be at most ${this.maxPromptChars} characters.`;
-    this.description_for_model = `Use audittrace_image to create an image from a text description. One image per call. The prompt must be in English, describe the image in concrete detail, and be at most ${this.maxPromptChars} characters.`;
+    this.description = `Generate an image from a text description. Create one image per call, and do not repeat the description outside the "prompt" field. The prompt must be ${limitInWords(this.maxPromptChars)}.`;
+    this.description_for_model = `Use audittrace_image to create an image from a text description. One image per call. The prompt must be in English, describe the image in concrete detail, and be ${limitInWords(this.maxPromptChars)}.`;
     this.schema = buildJsonSchema(this.maxPromptChars);
   }
 
@@ -108,9 +117,10 @@ class AuditTraceImage extends Tool {
     if (typeof prompt !== 'string' || prompt.trim() === '') {
       throw new Error('Missing required field: prompt');
     }
-    if (prompt.trim().length > this.maxPromptChars) {
+    const promptLength = prompt.trim().length;
+    if (promptLength > this.maxPromptChars) {
       return this.text(
-        `The prompt is longer than ${this.maxPromptChars} characters; shorten it and call again.`,
+        `The prompt has ${promptLength} characters; the limit is ${this.maxPromptChars}. Rewrite it in at most ${this.maxPromptChars} characters and call again.`,
       );
     }
 
