@@ -113,6 +113,7 @@ describe('PUT /:conversationId/:messageId/feedback', () => {
     expect(updateMessage).toHaveBeenCalledWith(
       'user-1',
       {
+        conversationId: 'conversation-1',
         messageId: 'message-1',
         feedback: {
           rating: 'thumbsDown',
@@ -173,7 +174,7 @@ describe('PUT /:conversationId/:messageId/feedback', () => {
     expect(response.status).toBe(200);
     expect(updateMessage).toHaveBeenCalledWith(
       'user-1',
-      { messageId: 'message-1', feedback: null },
+      { conversationId: 'conversation-1', messageId: 'message-1', feedback: null },
       { context: 'updateFeedback' },
     );
   });

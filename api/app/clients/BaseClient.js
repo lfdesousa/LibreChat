@@ -1105,6 +1105,7 @@ class BaseClient {
         });
         userMessage.tokenCount = calibrated;
         await this.updateMessageInDatabase({
+          conversationId: userMessage.conversationId,
           messageId: userMessage.messageId,
           tokenCount: calibrated,
         });

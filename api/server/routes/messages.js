@@ -569,6 +569,7 @@ router.put('/:conversationId/:messageId', messageMutationMiddleware, async (req,
       });
       const tokenCount = await countTokens(textToCount, model);
       const result = await db.updateMessage(req?.user?.id, {
+        conversationId,
         messageId,
         text,
         tokenCount,
@@ -623,6 +624,7 @@ router.put('/:conversationId/:messageId', messageMutationMiddleware, async (req,
     }
 
     const result = await db.updateMessage(req?.user?.id, {
+      conversationId,
       messageId,
       content: updatedContent,
       tokenCount,
@@ -660,6 +662,7 @@ router.put(
       const updatedMessage = await db.updateMessage(
         req?.user?.id,
         {
+          conversationId,
           messageId,
           feedback: feedbackResult?.data ?? null,
         },
