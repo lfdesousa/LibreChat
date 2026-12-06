@@ -56,6 +56,7 @@ describe('audittrace_image registry definition (loadToolDefinitions output)', ()
     expect(promptDescription).toMatch(/at most 400 characters/);
     expect(promptDescription).toMatch(/about 57 words/);
     expect(def.description).toMatch(/at most 400 characters/);
+    expect(def.description).toMatch(/about 57 words/);
   });
 
   it('states the configured limit', async () => {
@@ -65,6 +66,7 @@ describe('audittrace_image registry definition (loadToolDefinitions output)', ()
     expect(promptDescription).toMatch(/at most 250 characters/);
     expect(promptDescription).toMatch(/about 35 words/);
     expect(def.description).toMatch(/at most 250 characters/);
+    expect(def.description).toMatch(/about 35 words/);
   });
 
   it.each(['abc', '0', '-5', '', '12.5'])(

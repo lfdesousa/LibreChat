@@ -1,10 +1,10 @@
 import { WebSearchToolDefinition, CalculatorToolDefinition } from '@librechat/agents';
+import type { ExtendedJsonSchema } from './schema';
 import {
   buildAuditTraceImageSchema,
   buildAuditTraceImageDescription,
   resolveImageMaxPromptChars,
 } from './auditTraceImage';
-import type { ExtendedJsonSchema } from './schema';
 import { AskUserQuestionToolDefinition } from '~/agents/hitl/askUserQuestionTool';
 import { geminiToolkit } from '~/tools/toolkits/gemini';
 import { oaiToolkit } from '~/tools/toolkits/oai';
