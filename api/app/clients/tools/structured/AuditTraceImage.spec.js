@@ -337,6 +337,19 @@ describe('AuditTraceImage', () => {
       expect(JSON.parse(received[0].body).prompt).toBe(prompt);
     });
 
+    it('measures the trimmed prompt: padding does not count, trimmed length is reported', async () => {
+      const padded = `   ${'a'.repeat(401)}   `;
+      const refused = await run(makeTool(userWithToken()), { prompt: padded });
+      expect(textOf(refused)).toBe(
+        'The prompt has 401 characters; the limit is 400. Rewrite it in at most 400 characters and call again.',
+      );
+      expect(received).toHaveLength(0);
+      const prompt = 'b'.repeat(400);
+      await run(makeTool(userWithToken()), { prompt: `  ${prompt}  ` });
+      expect(received).toHaveLength(1);
+      expect(JSON.parse(received[0].body).prompt).toBe(prompt);
+    });
+
     it('applies the configured cap to the runtime check', async () => {
       process.env.AUDITTRACE_IMAGE_MAX_PROMPT_CHARS = '10';
       const result = await run(makeTool(userWithToken()), { prompt: 'z'.repeat(11) });
