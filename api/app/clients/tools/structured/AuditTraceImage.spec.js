@@ -275,29 +275,49 @@ describe('AuditTraceImage', () => {
 
     it('states the default cap of 400 in the schema and both descriptions', () => {
       const tool = makeTool(userWithToken());
-      expect(tool.schema.properties.prompt.maxLength).toBe(400);
       expect(tool.schema.properties.prompt.description).toMatch(/at most 400 characters/);
       expect(tool.description).toMatch(/at most 400 characters/);
       expect(tool.description_for_model).toMatch(/at most 400 characters/);
-      expect(AuditTraceImage.jsonSchema.properties.prompt.maxLength).toBe(400);
+    });
+
+    it('states the limit in words the model can count (about N/7 words, short sentences)', () => {
+      const tool = makeTool(userWithToken());
+      for (const text of [
+        tool.schema.properties.prompt.description,
+        tool.description,
+        tool.description_for_model,
+      ]) {
+        expect(text).toMatch(/about 57 words/);
+        expect(text).toMatch(/two or three short sentences/);
+      }
+    });
+
+    it('F36b: the validating schema carries NO maxLength, so the explicit refusal is reachable', () => {
+      // A maxLength in the schema makes LangChain refuse BEFORE _call with the generic
+      // "Received tool input did not match expected schema", hiding the measured-length refusal.
+      expect(JSON.stringify(makeTool(userWithToken()).schema)).not.toMatch(/maxLength/);
+      expect(JSON.stringify(AuditTraceImage.jsonSchema)).not.toMatch(/maxLength/);
     });
 
     it('takes the cap from AUDITTRACE_IMAGE_MAX_PROMPT_CHARS', () => {
       process.env.AUDITTRACE_IMAGE_MAX_PROMPT_CHARS = '250';
       const tool = makeTool(userWithToken());
-      expect(tool.schema.properties.prompt.maxLength).toBe(250);
+      expect(tool.schema.properties.prompt.description).toMatch(/at most 250 characters/);
+      expect(tool.schema.properties.prompt.description).toMatch(/about 35 words/);
       expect(tool.description_for_model).toMatch(/at most 250 characters/);
     });
 
     it.each(['abc', '0', '-5', '', '12.5'])('falls back to 400 for the invalid value %p', (v) => {
       process.env.AUDITTRACE_IMAGE_MAX_PROMPT_CHARS = v;
-      expect(makeTool(userWithToken()).schema.properties.prompt.maxLength).toBe(400);
+      expect(makeTool(userWithToken()).schema.properties.prompt.description).toMatch(
+        /at most 400 characters/,
+      );
     });
 
     it('refuses a longer prompt without calling the BFF and without truncating', async () => {
       const result = await run(makeTool(userWithToken()), { prompt: 'x'.repeat(401) });
       expect(textOf(result)).toBe(
-        'The prompt is longer than 400 characters; shorten it and call again.',
+        'The prompt has 401 characters; the limit is 400. Rewrite it in at most 400 characters and call again.',
       );
       expect(result[1]).toEqual({});
       expect(received).toHaveLength(0);
@@ -317,10 +337,25 @@ describe('AuditTraceImage', () => {
       expect(JSON.parse(received[0].body).prompt).toBe(prompt);
     });
 
+    it('measures the trimmed prompt: padding does not count, trimmed length is reported', async () => {
+      const padded = `   ${'a'.repeat(401)}   `;
+      const refused = await run(makeTool(userWithToken()), { prompt: padded });
+      expect(textOf(refused)).toBe(
+        'The prompt has 401 characters; the limit is 400. Rewrite it in at most 400 characters and call again.',
+      );
+      expect(received).toHaveLength(0);
+      const prompt = 'b'.repeat(400);
+      await run(makeTool(userWithToken()), { prompt: `  ${prompt}  ` });
+      expect(received).toHaveLength(1);
+      expect(JSON.parse(received[0].body).prompt).toBe(prompt);
+    });
+
     it('applies the configured cap to the runtime check', async () => {
       process.env.AUDITTRACE_IMAGE_MAX_PROMPT_CHARS = '10';
       const result = await run(makeTool(userWithToken()), { prompt: 'z'.repeat(11) });
-      expect(textOf(result)).toMatch(/longer than 10 characters/);
+      expect(textOf(result)).toBe(
+        'The prompt has 11 characters; the limit is 10. Rewrite it in at most 10 characters and call again.',
+      );
       expect(received).toHaveLength(0);
     });
   });
