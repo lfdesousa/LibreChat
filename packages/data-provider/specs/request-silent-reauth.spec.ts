@@ -240,7 +240,7 @@ describe('WU-FC: silent re-authentication in the one refresh function', () => {
       },
     );
 
-    it('no message in time: no navigation, no notice, the request fails once, the frame is gone (fake timers)', async () => {
+    it('no message in time (the limiter refusing the start looks the same): the page navigates to login ONCE with the RENEWAL notice, the request fails once, the frame is gone (fake timers)', async () => {
       jest.useFakeTimers();
       lostSessionUntilHealed({ healed: false });
       const request = axios.get('/api/a').then(
@@ -251,12 +251,38 @@ describe('WU-FC: silent re-authentication in the one refresh function', () => {
       expect(frames().length).toBe(1);
       await jest.advanceTimersByTimeAsync(25_000);
       expect(await request).toBe('rejected');
-      expect([frames().length, hrefWrites, window.sessionStorage.getItem(NOTICE_KEY)]).toEqual([
-        0,
-        [],
-        null,
-      ]);
+      expect([
+        frames().length,
+        hrefWrites.length,
+        window.sessionStorage.getItem(NOTICE_KEY),
+      ]).toEqual([0, 1, 'renewal']);
     });
+
+    /** ROUND 3 (operator rule 2026-12-10, never a dead console): every terminal outcome ends in the login page, ONCE. */
+    it.each([
+      ['failed', ['failed'], 1, 'renewal'],
+      ['retry twice (the bound)', ['retry', 'retry'], 2, 'renewal'],
+      ['login_required', ['login_required'], 1, 'expired'],
+      ['principal_mismatch', ['principal_mismatch'], 1, 'expired'],
+      ['ok but the session is still not there', ['ok'], 1, 'renewal'],
+    ])(
+      'terminal outcome %s: the page navigates to login exactly once (three waiting requests)',
+      async (_name, script, frameCount, notice) => {
+        lostSessionUntilHealed({ healed: false });
+        const frameScript = scriptFrames(script);
+        try {
+          await Promise.all([1, 2, 3].map((n) => axios.get(`/api/t/${n}`).catch(() => undefined)));
+          expect([
+            frameScript.count(),
+            hrefWrites.length,
+            window.sessionStorage.getItem(NOTICE_KEY),
+          ]).toEqual([frameCount, 1, notice]);
+          expect(hrefWrites[0]).toContain('/login');
+        } finally {
+          frameScript.stop();
+        }
+      },
+    );
   });
 
   describe("R43: a message counts only from the page's own origin AND from the frame it opened", () => {
@@ -294,7 +320,7 @@ describe('WU-FC: silent re-authentication in the one refresh function', () => {
   });
 
   describe('R56: at most 2 frames per recovery; none after `failed` until a new request', () => {
-    it('five waiting requests and two `retry` outcomes open exactly 2 frames, then the recovery fails and nobody navigates', async () => {
+    it('five waiting requests and two `retry` outcomes open exactly 2 frames, then the recovery fails and the page navigates to login once', async () => {
       lostSessionUntilHealed({ healed: false });
       const script = scriptFrames(['retry', 'retry']);
       try {
@@ -306,13 +332,17 @@ describe('WU-FC: silent re-authentication in the one refresh function', () => {
             ),
           ),
         );
-        expect([results, script.count(), hrefWrites]).toEqual([Array(5).fill('rejected'), 2, []]);
+        expect([results, script.count(), hrefWrites.length]).toEqual([
+          Array(5).fill('rejected'),
+          2,
+          1,
+        ]);
       } finally {
         script.stop();
       }
     });
 
-    it('after `failed` no frame opens by itself; a NEW request starts a NEW recovery with a frame', async () => {
+    it('after `failed` the page is on its way to login: no frame opens by itself, and a later request neither opens a frame nor navigates a second time', async () => {
       lostSessionUntilHealed({ healed: false });
       const script = scriptFrames(['failed']);
       try {
@@ -320,7 +350,7 @@ describe('WU-FC: silent re-authentication in the one refresh function', () => {
         await settle();
         expect(script.count()).toBe(1);
         await axios.get('/api/b').catch(() => undefined);
-        expect([script.count(), hrefWrites]).toEqual([2, []]);
+        expect([script.count(), hrefWrites.length]).toEqual([1, 1]);
       } finally {
         script.stop();
       }
@@ -362,11 +392,14 @@ describe('WU-FC: silent re-authentication in the one refresh function', () => {
       ['sovereign_refresh_failed', 403, 'sovereign_refresh_failed'],
       ['a 401 without the outcome header', 401, undefined],
     ])(
-      '%s: no navigation, no stored notice, the caller gets the 401 once',
+      '%s: the page navigates to login once with the RENEWAL notice, the caller gets the 401 once',
       async (_name, status, outcome) => {
         refreshRefuses(status, outcome);
         expect(await run()).toEqual({ status: 401, fetchCalls: 1 });
-        expect([hrefWrites, window.sessionStorage.getItem(NOTICE_KEY)]).toEqual([[], null]);
+        expect([hrefWrites.length, window.sessionStorage.getItem(NOTICE_KEY)]).toEqual([
+          1,
+          'renewal',
+        ]);
       },
     );
 
@@ -428,7 +461,7 @@ describe('WU-FC: silent re-authentication in the one refresh function', () => {
       ['a 401 without the header', 401, undefined],
       ['a 403 without the header', 403, undefined],
     ])(
-      '%s: no navigation, no stored notice, the request fails once',
+      '%s: the request fails once and the page navigates to login once with the RENEWAL notice',
       async (_name, status, outcome) => {
         rejectRefresh(status, outcome);
         const result = await axios.get('/api/a').then(
@@ -438,9 +471,9 @@ describe('WU-FC: silent re-authentication in the one refresh function', () => {
         expect([
           result,
           frames().length,
-          hrefWrites,
+          hrefWrites.length,
           window.sessionStorage.getItem(NOTICE_KEY),
-        ]).toEqual(['rejected', 0, [], null]);
+        ]).toEqual(['rejected', 0, 1, 'renewal']);
       },
     );
   });

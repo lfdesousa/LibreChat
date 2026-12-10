@@ -18,7 +18,7 @@ const mockInteractiveAuthenticator = jest.fn((_req, _res, next) => next());
 const mockSetBalanceConfig = jest.fn((_req, _res, next) => next());
 const mockPassportAuthenticate = jest.fn(() => (_req, _res, next) => next());
 const mockRandomState = jest.fn();
-const mockCheckBan = jest.fn(async () => undefined);
+const mockCheckBan = jest.fn(async (_req, _res, next) => next());
 const mockCheckDomainAllowed = jest.fn((_req, _res, next) => next());
 const mockStoreLogin = jest.fn(async () => undefined);
 const mockLoginLimiter = jest.fn((_req, _res, next) => next());
@@ -33,7 +33,7 @@ const resetDoubles = () => {
   mockInteractiveAuthenticator.mockImplementation((_req, _res, next) => next());
   mockSetBalanceConfig.mockImplementation((_req, _res, next) => next());
   mockPassportAuthenticate.mockImplementation(() => (_req, _res, next) => next());
-  mockCheckBan.mockImplementation(async () => undefined);
+  mockCheckBan.mockImplementation(async (_req, _res, next) => next());
   mockCheckDomainAllowed.mockImplementation((_req, _res, next) => next());
   mockStoreLogin.mockImplementation(async () => undefined);
   mockLoginLimiter.mockImplementation((_req, _res, next) => next());

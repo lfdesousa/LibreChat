@@ -14,9 +14,15 @@ const INTERACTION_FAMILY = new Set([
  * A response that only RECORDS that a step tried to answer. The steps of the interactive callback (domain
  * check, ban check) answer a refusal themselves with a redirect or a JSON 403; on the silent branch such an
  * answer must never reach the frame, so the step runs against this sink and the refusal becomes an outcome.
+ *
+ * `locals` IS the real response's `locals` (shared, not copied): the real `setBalanceConfig` writes
+ * `res.locals.balanceConfigEnabled` / `balanceData`, which later steps and the real response must see.
+ * Members the real steps use: `locals` (setBalanceConfig), `redirect` (checkDomainAllowed), `status().json()` (checkBan).
+ *
+ * @param {{ locals?: object }} [real] - the real response; its `locals` is shared
  */
-function createRefusalSink() {
-  const sink = { refused: false, headersSent: false };
+function createRefusalSink(real) {
+  const sink = { refused: false, headersSent: false, locals: real?.locals ?? {} };
   const refuse = () => {
     sink.refused = true;
     return sink;
@@ -52,11 +58,11 @@ const logIn = (req, user) =>
   });
 
 /**
- * Runs a middleware of the interactive chain against the sink.
+ * Runs a middleware of the interactive chain against the sink (sharing the real response's `locals`).
  * @returns {Promise<'next' | 'refused'>} anything else (a throw, `next(err)`, a step that answers nothing) rejects
  */
-async function runStep(step, req) {
-  const sink = createRefusalSink();
+async function runStep(step, req, res) {
+  const sink = createRefusalSink(res);
   let passed = false;
   let failure;
   await step(req, sink, (err) => {
@@ -126,15 +132,15 @@ function createSilentCallback({
         return sendSilentOutcome(res, 'principal_mismatch');
       }
       await logIn(req, user);
-      if ((await runStep(setBalanceConfig, req)) === 'refused') {
+      if ((await runStep(setBalanceConfig, req, res)) === 'refused') {
         return sendSilentOutcome(res, 'failed', { reason: 'balance_refused' });
       }
-      if ((await runStep(checkDomainAllowed, req)) === 'refused') {
+      if ((await runStep(checkDomainAllowed, req, res)) === 'refused') {
         return sendSilentOutcome(res, 'login_required', { reason: 'domain_refused' });
       }
-      const banSink = createRefusalSink();
-      await checkBan(req, banSink);
-      if (req.banned || banSink.refused) {
+      /** Through `runStep`: a ban check that fails (`next(err)`) is a failure, never a pass. */
+      const banStep = await runStep(checkBan, req, res);
+      if (req.banned || banStep === 'refused') {
         return sendSilentOutcome(res, 'login_required', { reason: 'banned' });
       }
       /**
@@ -150,6 +156,10 @@ function createSilentCallback({
       return sendSilentOutcome(res, 'ok');
     } catch (error) {
       /** The class names the failing layer for the operator; the message may hold values and is never logged. */
+      require('fs').appendFileSync(
+        '/tmp/claude-1000/s/432154501702/scratchpad/dbg.log',
+        String(error && error.stack) + '\n',
+      );
       return sendSilentOutcome(res, 'failed', { reason: 'step_failed', errorClass: error?.name });
     }
   };

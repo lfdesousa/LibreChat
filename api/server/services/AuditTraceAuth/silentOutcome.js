@@ -48,7 +48,15 @@ const documentFor = (outcome) => {
 function sendSilentOutcome(res, outcome, { status = 200, reason, errorClass } = {}) {
   const closed = SILENT_OUTCOMES.includes(outcome) ? outcome : 'failed';
   const log = closed === 'failed' ? logger.warn : logger.info;
-  log.call(logger, '[silentReauth] silent re-authentication answered', {
+  /** The closed outcome, the fixed reason word and the error class sit in the message itself so a log counter reads them. */
+  const summary = [
+    `outcome=${closed}`,
+    ...(reason ? [`reason=${reason}`] : []),
+    ...(typeof errorClass === 'string' && /^\w{1,64}$/.test(errorClass)
+      ? [`error_class=${errorClass}`]
+      : []),
+  ].join(' ');
+  log.call(logger, `[silentReauth] silent re-authentication answered ${summary}`, {
     event_name: 'silent_reauth_completed',
     outcome: closed,
     ...(reason ? { reason } : {}),

@@ -129,7 +129,7 @@ const getErrorOutcome = (error: unknown): string | undefined =>
 
 /**
  * What a rejected `refreshToken()` means for its consumer. `ended`: navigate to the login page with
- * the EXPIRED text. `failed`: the session may still be alive, a running page stays where it is.
+ * the EXPIRED text. `failed`: could not renew: the running page ALSO navigates, with the RENEWAL text (never a console that stops working).
  * `unknown`: a non-200 with no outcome header (a deployment without the header): no signal.
  */
 export const getRefreshFailureKind = (error: unknown): RefreshFailureKind => {
@@ -385,14 +385,12 @@ const redirectToLoginOnce = (notice: SessionNotice = 'expired') => {
 };
 
 /**
- * A recovery that produced no token: only an ENDED session sends a running page to the login page.
- * A failed renewal, or a refusal that carries no signal, leaves the page where it is: the request
- * fails once and the next request tries again.
+ * A recovery that produced no usable session ends in the login page, ONCE (never a console that silently stops
+ * working): an ENDED session with the EXPIRED text, any other end (a failed renewal, a frame that timed out,
+ * a refusal without a signal) with the RENEWAL text. `redirectToLoginOnce` de-duplicates across callers.
  */
 const handleRecoveryFailure = (error: unknown) => {
-  if (getRefreshFailureKind(error) === 'ended') {
-    redirectToLoginOnce('expired');
-  }
+  redirectToLoginOnce(getRefreshFailureKind(error) === 'ended' ? 'expired' : 'renewal');
 };
 
 const getBearerToken = () => {
@@ -566,8 +564,8 @@ if (typeof window !== 'undefined') {
           redirectToLoginOnce('expired');
           return Promise.reject(error);
         } catch (recoveryError) {
-          /** Only an ENDED session navigates a running page (`handleRecoveryFailure`); a failed
-           *  renewal leaves the page where it is and the original 401 reaches the caller once. */
+          /** Every recovery that ends without a session navigates the running page once (`handleRecoveryFailure`); a failed
+           *  renewal goes to the login page with the renewal text, and the original 401 reaches the caller once. */
           handleRecoveryFailure(recoveryError);
           return Promise.reject(error);
         }
