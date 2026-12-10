@@ -262,15 +262,19 @@ describe('WU-FS: the silent callback answers outcome documents only (ADDENDUM-3 
     expect(snapshot(holder.session)).toEqual(before);
   });
 
-  it('A7: a failed step logs the error CLASS and never its message', async () => {
+  it('A7 (reversed by the operator, 2026-12-10): a failed step logs the error object to the logger, never to disk', async () => {
     mockStoreLogin.mockImplementation(async () => {
       throw new TypeError('store down: SENTINEL-STORE-MESSAGE');
     });
     await startThenCallback({ user: USER_A });
-    const logged = allLogText();
-    expect(logged).toContain('step_failed');
-    expect(logged).toContain('TypeError');
-    expect(logged).not.toContain('SENTINEL-STORE-MESSAGE');
+    const logged = mockLogger.error.mock.calls.filter(([text]) =>
+      /^\[silentReauth\].*step failed/.test(String(text)),
+    );
+    expect(logged).toHaveLength(1);
+    expect(logged[0][1]).toBeInstanceOf(TypeError);
+    expect(logged[0][1].message).toContain('SENTINEL-STORE-MESSAGE');
+    expect(allLogText()).toContain('step_failed');
+    expect(allLogText()).toContain('TypeError');
   });
 
   it('F1: the document posts to the console origin (DOMAIN_CLIENT) and never to the wildcard', async () => {

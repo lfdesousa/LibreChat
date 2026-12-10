@@ -212,6 +212,37 @@ describe('the silent callback with the REAL balance, domain and ban steps (live 
     expect(message).not.toContain('config store down');
   });
 
+  it('a failing step is logged once through the logger with the error object (message and stack reachable)', async () => {
+    const failure = new RangeError('config store down');
+    mockGetAppConfig.mockRejectedValue(failure);
+    const { app } = buildApp();
+    await callback(app);
+    const stepFailures = mockLogger.error.mock.calls.filter(([text]) =>
+      /^\[silentReauth\].*step failed/.test(String(text)),
+    );
+    expect(stepFailures).toHaveLength(1);
+    const [, logged] = stepFailures[0];
+    expect(logged).toBe(failure);
+    expect(logged.message).toBe('config store down');
+    expect(typeof logged.stack).toBe('string');
+  });
+
+  it('the failure path writes nothing to the filesystem', async () => {
+    const fs = require('fs');
+    const append = jest.spyOn(fs, 'appendFileSync').mockImplementation(() => undefined);
+    const write = jest.spyOn(fs, 'writeFileSync').mockImplementation(() => undefined);
+    try {
+      mockGetAppConfig.mockRejectedValue(new RangeError('config store down'));
+      const { app } = buildApp();
+      expect(outcomeOf(await callback(app))).toBe('failed');
+      expect(append).not.toHaveBeenCalled();
+      expect(write).not.toHaveBeenCalled();
+    } finally {
+      append.mockRestore();
+      write.mockRestore();
+    }
+  });
+
   it('the ok outcome is readable in the message as well', async () => {
     mockGetAppConfig.mockResolvedValue(balance(true));
     const { app } = buildApp();

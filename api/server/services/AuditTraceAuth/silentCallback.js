@@ -1,3 +1,4 @@
+const { logger } = require('@librechat/data-schemas');
 const { sendSilentOutcome } = require('./silentOutcome');
 const { regenerateSession } = require('./settle');
 const { classifySilentCallback, getSilentBoundUserId } = require('./silentState');
@@ -155,11 +156,8 @@ function createSilentCallback({
       }
       return sendSilentOutcome(res, 'ok');
     } catch (error) {
-      /** The class names the failing layer for the operator; the message may hold values and is never logged. */
-      require('fs').appendFileSync(
-        '/tmp/claude-1000/s/432154501702/scratchpad/dbg.log',
-        String(error && error.stack) + '\n',
-      );
+      /** The error goes to the logging system (message and stack), never to disk; the outcome line carries the class only. */
+      logger.error('[silentReauth] silent re-authentication step failed', error);
       return sendSilentOutcome(res, 'failed', { reason: 'step_failed', errorClass: error?.name });
     }
   };
