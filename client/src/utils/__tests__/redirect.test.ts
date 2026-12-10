@@ -205,3 +205,20 @@ describe('persistRedirectToSession', () => {
     expect(sessionStorage.getItem(SESSION_KEY)).toBeNull();
   });
 });
+
+describe('PILOT-IDLE-SESSION-LOGIN R20: the return path is same-origin by identity, from both sources', () => {
+  afterEach(() => sessionStorage.clear());
+
+  it('follows /c/abc from the URL parameter and refuses a TAB-led path that a URL parser sends to another origin', () => {
+    expect(getPostLoginRedirect(new URLSearchParams({ redirect_to: '/c/abc' }))).toBe('/c/abc');
+    expect(
+      getPostLoginRedirect(new URLSearchParams({ redirect_to: '/\t/evil.example' })),
+    ).toBeNull();
+  });
+
+  it('refuses the same path from sessionStorage, and removes it', () => {
+    sessionStorage.setItem(SESSION_KEY, '/\n/evil.example');
+    expect(getPostLoginRedirect(new URLSearchParams())).toBeNull();
+    expect(sessionStorage.getItem(SESSION_KEY)).toBeNull();
+  });
+});

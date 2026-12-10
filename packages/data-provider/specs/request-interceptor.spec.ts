@@ -377,8 +377,12 @@ describe('axios 401 interceptor — Authorization header guard', () => {
       config: { url: '/api/share/abc123/fork', method: 'post', headers: {} },
     });
 
+    /** PILOT-IDLE-SESSION-LOGIN ADDENDUM-2 (R30): a refusal navigates only when the server says the session ENDED (the outcome header). */
     mockAdapter.mockRejectedValueOnce({
-      response: { status: 403 },
+      response: {
+        status: 403,
+        headers: { 'x-audittrace-refresh-outcome': 'sovereign_sso_session_ended' },
+      },
       config: { url: '/api/auth/refresh', method: 'post', headers: {} },
     });
 

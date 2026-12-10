@@ -75,6 +75,7 @@ function TestConsumer() {
       data-authenticated={ctx.isAuthenticated}
       data-auth-ready={ctx.isAuthReady}
       data-roles={JSON.stringify(ctx.roles ?? {})}
+      data-error={ctx.error ?? ''}
     />
   );
 }
@@ -654,5 +655,138 @@ describe('AuthContextProvider — custom role detection and fetching', () => {
 
     mockUseGetRole.mockReturnValue({ data: null });
     jest.useRealTimers();
+  });
+});
+
+describe('PILOT-IDLE-SESSION-LOGIN: AuthContext page load and error texts', () => {
+  const errorOf = () =>
+    document.querySelector('[data-testid="consumer"]')?.getAttribute('data-error');
+  const refreshOptions = (call = 0) =>
+    mockRefreshMutate.mock.calls[call] as [
+      unknown,
+      { onSuccess: (data: unknown) => void; onError: (error: unknown) => void },
+    ];
+  const failure = (outcome?: string, status = 403) => ({
+    response: { status, headers: outcome ? { 'x-audittrace-refresh-outcome': outcome } : {} },
+  });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    sessionStorage.clear();
+    window.history.replaceState({}, '', '/c/abc');
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    sessionStorage.clear();
+    window.history.replaceState({}, '', '/');
+  });
+
+  it('R7 (pin, base): a password login failure keeps the raw message; the sentinels are not used', () => {
+    jest.useFakeTimers();
+    renderProvider();
+    act(() => {
+      mockCapturedLoginOptions.onError({ message: 'Request failed with status code 401' });
+    });
+    act(() => {
+      jest.advanceTimersByTime(1000);
+    });
+    expect(errorOf()).toBe('Request failed with status code 401');
+  });
+
+  it('R55: an ENDED outcome at page load goes to the login page with the EXPIRED text, with no second attempt', () => {
+    renderProviderLive();
+    act(() => {
+      refreshOptions()[1].onError(failure('sovereign_sso_session_ended'));
+    });
+    expect(mockRefreshMutate).toHaveBeenCalledTimes(1);
+    expect(mockNavigate).toHaveBeenCalledWith('/login?redirect_to=%2Fc%2Fabc');
+    expect(errorOf()).toBe('session_expired');
+  });
+
+  it('R55: `failed` makes ONE more attempt, then the login page with the RENEWAL text', () => {
+    renderProviderLive();
+    act(() => {
+      refreshOptions(0)[1].onError(failure('sovereign_refresh_failed'));
+    });
+    expect(mockRefreshMutate).toHaveBeenCalledTimes(2);
+    expect(mockNavigate).not.toHaveBeenCalled();
+    act(() => {
+      refreshOptions(1)[1].onError(failure('sovereign_refresh_failed'));
+    });
+    expect(mockRefreshMutate).toHaveBeenCalledTimes(2);
+    expect(mockNavigate).toHaveBeenCalledWith('/login?redirect_to=%2Fc%2Fabc');
+    expect(errorOf()).toBe('session_renewal');
+  });
+
+  it('R55: a recovered refresh (a token) signs in and does not navigate to the login page', () => {
+    jest.useFakeTimers();
+    renderProviderLive();
+    act(() => {
+      refreshOptions()[1].onSuccess({ user: { id: '1', role: 'USER' }, token: 'new-token' });
+    });
+    act(() => {
+      jest.advanceTimersByTime(100);
+    });
+    expect(mockNavigate).not.toHaveBeenCalledWith('/login');
+    expect(mockNavigate).toHaveBeenCalledWith('/c/abc', { replace: true });
+    expect(errorOf()).toBe('');
+  });
+
+  it('a refusal with no outcome signal (a deployment without the header) goes to the login page with NO text, as before', () => {
+    renderProviderLive();
+    act(() => {
+      refreshOptions()[1].onError(failure(undefined, 401));
+    });
+    expect(mockNavigate).toHaveBeenCalledWith('/login?redirect_to=%2Fc%2Fabc');
+    expect(errorOf()).toBe('');
+  });
+
+  it("R6' (F7): the user query still gets 401 after a token was returned: the RENEWAL text, not the credentials text", () => {
+    jest.useFakeTimers();
+    const { useGetUserQuery } = jest.requireMock('~/data-provider');
+    useGetUserQuery.mockReturnValue({
+      data: undefined,
+      isError: true,
+      error: Object.assign(new Error('Request failed with status code 401'), {
+        response: { status: 401 },
+      }),
+    });
+    try {
+      renderProviderLive();
+      act(() => {
+        jest.advanceTimersByTime(1000);
+      });
+      expect(errorOf()).toBe('session_renewal');
+    } finally {
+      useGetUserQuery.mockReturnValue({ data: undefined, isError: false, error: null });
+    }
+  });
+
+  it('R9: a stored safe return path is followed after a successful refresh; one that a URL parser sends to another origin lands on the current page', () => {
+    jest.useFakeTimers();
+    sessionStorage.setItem(SESSION_KEY, '/c/stored');
+    renderProviderLive();
+    act(() => {
+      refreshOptions()[1].onSuccess({ user: { id: '1', role: 'USER' }, token: 't' });
+    });
+    act(() => {
+      jest.advanceTimersByTime(100);
+    });
+    expect(mockNavigate).toHaveBeenCalledWith('/c/stored', { replace: true });
+  });
+
+  it('R9: a stored `/<TAB>/evil.example` navigates to the fallback, never to it', () => {
+    jest.useFakeTimers();
+    sessionStorage.setItem(SESSION_KEY, '/\t/evil.example');
+    renderProviderLive();
+    act(() => {
+      refreshOptions()[1].onSuccess({ user: { id: '1', role: 'USER' }, token: 't' });
+    });
+    act(() => {
+      jest.advanceTimersByTime(100);
+    });
+    expect(mockNavigate).toHaveBeenCalledWith('/c/abc', { replace: true });
+    expect(mockNavigate).not.toHaveBeenCalledWith('/\t/evil.example', expect.anything());
   });
 });

@@ -175,6 +175,8 @@
   "com_auth_error_login_server": "Une erreur interne du serveur s'est produite. Veuillez patienter quelques instants et réessayer.",
   "com_auth_error_login_unverified": "Votre compte n'a pas été vérifié. Veuillez vérifier que vous avez reçu un lien de vérification dans votre courriel.",
   "com_auth_error_oauth_failed": "Échec de l'authentification. Veuillez vérifier votre méthode de connexion et réessayer.",
+  "com_auth_error_session_expired": "Votre session a expiré. Veuillez vous reconnecter.",
+  "com_auth_error_session_renewal": "Votre connexion n'a pas pu être renouvelée. Veuillez vous reconnecter.",
   "com_auth_facebook_login": "Se connecter avec Facebook",
   "com_auth_full_name": "Nom complet",
   "com_auth_github_login": "Se connecter avec Github",

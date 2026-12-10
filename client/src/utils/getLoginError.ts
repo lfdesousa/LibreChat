@@ -1,3 +1,4 @@
+import { SESSION_EXPIRED, SESSION_RENEWAL } from 'librechat-data-provider';
 import { TranslationKeys } from '~/hooks';
 
 const getLoginError = (errorText: string): TranslationKeys => {
@@ -5,6 +6,14 @@ const getLoginError = (errorText: string): TranslationKeys => {
 
   if (!errorText) {
     return defaultError;
+  }
+
+  /** The session sentinels are matched by EQUALITY: a server message that merely contains the text must not select them. */
+  if (errorText === SESSION_EXPIRED) {
+    return 'com_auth_error_session_expired';
+  }
+  if (errorText === SESSION_RENEWAL) {
+    return 'com_auth_error_session_renewal';
   }
 
   switch (true) {

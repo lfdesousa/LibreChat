@@ -13,8 +13,11 @@ import { useRecoilState, useSetRecoilState } from 'recoil';
 import {
   apiBaseUrl,
   SystemRoles,
+  SESSION_EXPIRED,
+  SESSION_RENEWAL,
   setTokenHeader,
   isSystemRoleName,
+  getRefreshFailureKind,
   buildLoginRedirectUrl,
 } from 'librechat-data-provider';
 import type * as t from 'librechat-data-provider';
@@ -63,6 +66,8 @@ const AuthContextProvider = ({
   children: ReactNode;
 }) => {
   const isExternalRedirectRef = useRef(false);
+  /** Whether the page-load refresh already made its one more attempt after `failed`. */
+  const pageLoadRetryRef = useRef(false);
   const [user, setUser] = useRecoilState(store.user);
   const logoutRedirectRef = useRef<string | undefined>(undefined);
   const [token, setToken] = useState<string | undefined>(undefined);
@@ -205,6 +210,25 @@ const AuthContextProvider = ({
     loginUser.mutate(data);
   };
 
+  /** The page-load refresh failed for good: the login page gets the text that matches what happened. */
+  const leaveForLogin = useCallback(
+    (sentinel?: typeof SESSION_EXPIRED | typeof SESSION_RENEWAL) => {
+      endSessionClientState();
+      setIsAuthReady(true);
+      if (authConfig?.test === true) {
+        return;
+      }
+      if (authConfig?.optional !== true) {
+        if (sentinel) {
+          setError(sentinel);
+        }
+        navigate(buildLoginRedirectUrl());
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- deps are stable at mount (see silentRefresh)
+    [],
+  );
+
   const silentRefresh = useCallback(() => {
     if (authConfig?.test === true) {
       console.log('Test mode. Skipping silent refresh.');
@@ -220,6 +244,7 @@ const AuthContextProvider = ({
         }
         const { user, token = '' } = data ?? {};
         if (token) {
+          pageLoadRetryRef.current = false;
           const storedRedirect = sessionStorage.getItem(SESSION_KEY);
           sessionStorage.removeItem(SESSION_KEY);
           const baseUrl = apiBaseUrl();
@@ -236,28 +261,29 @@ const AuthContextProvider = ({
           return;
         }
         console.log('Token is not present. User is not authenticated.');
-        endSessionClientState();
-        setIsAuthReady(true);
-        if (authConfig?.test === true) {
-          return;
-        }
-        if (authConfig?.optional !== true) {
-          navigate(buildLoginRedirectUrl());
-        }
+        leaveForLogin();
       },
       onError: (error) => {
         if (isExternalRedirectRef.current) {
           return;
         }
         console.log('refreshToken mutation error:', error);
-        endSessionClientState();
-        setIsAuthReady(true);
-        if (authConfig?.test === true) {
+        const kind = getRefreshFailureKind(error);
+        if (kind === 'ended') {
+          leaveForLogin(SESSION_EXPIRED);
           return;
         }
-        if (authConfig?.optional !== true) {
-          navigate(buildLoginRedirectUrl());
+        if (kind === 'failed') {
+          /** A page LOAD has nothing to show while it waits: one more attempt, then the login page with the renewal text. */
+          if (!pageLoadRetryRef.current) {
+            pageLoadRetryRef.current = true;
+            silentRefresh();
+            return;
+          }
+          leaveForLogin(SESSION_RENEWAL);
+          return;
         }
+        leaveForLogin();
       },
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- deps are stable at mount; adding refreshToken causes infinite re-fire
@@ -271,7 +297,10 @@ const AuthContextProvider = ({
       setUser(userQuery.data);
     } else if (userQuery.isError) {
       endSessionClientState();
-      doSetError((userQuery.error as Error).message);
+      /** A token was returned (or the session still looked alive) and the user query still got 401 (F7): the renewal text, not the credentials text. */
+      const status = (userQuery.error as { response?: { status?: number } } | null)?.response
+        ?.status;
+      doSetError(status === 401 ? SESSION_RENEWAL : (userQuery.error as Error).message);
       setIsAuthReady(true);
       if (authConfig?.optional !== true) {
         navigate(buildLoginRedirectUrl(), { replace: true });
@@ -280,7 +309,10 @@ const AuthContextProvider = ({
     if (error != null && error && isAuthenticated) {
       doSetError(undefined);
     }
-    if (token == null || !token || !isAuthenticated) {
+    /** A session-notice sentinel in `error` means the page-load refresh already concluded and the login page is showing why:
+     *  setting it must not start another refresh (and, after a failed renewal, another silent re-authentication). */
+    const refreshConcluded = error === SESSION_EXPIRED || error === SESSION_RENEWAL;
+    if ((token == null || !token || !isAuthenticated) && !refreshConcluded) {
       silentRefresh();
     }
     /** `doSetError` is `useTimeout`'s inner closure, rebuilt every render, and this effect calls

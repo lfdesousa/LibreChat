@@ -1,5 +1,6 @@
 import * as reactRouter from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
+import { SESSION_NOTICE_STORAGE_KEY } from 'librechat-data-provider';
 import type { TStartupConfig } from 'librechat-data-provider';
 import { getByTestId, render, waitFor } from 'test/layout-test-utils';
 import * as endpointQueries from '~/data-provider/Endpoints/queries';
@@ -204,4 +205,50 @@ test('Navigates to / on successful login', async () => {
   await userEvent.click(submitButton);
 
   waitFor(() => expect(window.location.pathname).toBe('/'));
+});
+
+describe('PILOT-IDLE-SESSION-LOGIN: the login page tells the truth about why you are here', () => {
+  afterEach(() => {
+    window.sessionStorage.clear();
+  });
+
+  const CREDENTIALS = /Unable to login with the information provided/i;
+
+  it('R8/R10: a stored `expired` notice shows the expired text once, never the credentials text, and is consumed', async () => {
+    window.sessionStorage.setItem(SESSION_NOTICE_STORAGE_KEY, 'expired');
+    const { findByText, queryByText, unmount } = setup();
+    expect(await findByText('Your session has expired. Please sign in again.')).toBeInTheDocument();
+    expect(queryByText(CREDENTIALS)).not.toBeInTheDocument();
+    expect(window.sessionStorage.getItem(SESSION_NOTICE_STORAGE_KEY)).toBeNull();
+    unmount();
+    const second = setup();
+    await waitFor(() => expect(second.getByTestId('login-button')).toBeInTheDocument());
+    expect(
+      second.queryByText('Your session has expired. Please sign in again.'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('a stored `renewal` notice shows the neutral renewal text, distinct from the other two', async () => {
+    window.sessionStorage.setItem(SESSION_NOTICE_STORAGE_KEY, 'renewal');
+    const { findByText, queryByText } = setup();
+    expect(
+      await findByText('Your sign-in could not be renewed. Please sign in again.'),
+    ).toBeInTheDocument();
+    expect(queryByText('Your session has expired. Please sign in again.')).not.toBeInTheDocument();
+    expect(queryByText(CREDENTIALS)).not.toBeInTheDocument();
+  });
+
+  it('R10: a first visit to the login page shows no notice at all', async () => {
+    const { getByTestId: byTestId, queryByText } = setup();
+    await waitFor(() => expect(byTestId('login-button')).toBeInTheDocument());
+    expect(queryByText(/session has expired|could not be renewed/i)).not.toBeInTheDocument();
+  });
+
+  it('a forged or unknown stored value shows nothing and is removed', async () => {
+    window.sessionStorage.setItem(SESSION_NOTICE_STORAGE_KEY, '<img src=x onerror=alert(1)>');
+    const { queryByText, getByTestId: byTestId } = setup();
+    await waitFor(() => expect(byTestId('login-button')).toBeInTheDocument());
+    expect(queryByText(/session has expired|could not be renewed/i)).not.toBeInTheDocument();
+    expect(window.sessionStorage.getItem(SESSION_NOTICE_STORAGE_KEY)).toBeNull();
+  });
 });

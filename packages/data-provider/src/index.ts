@@ -50,7 +50,8 @@ export {
   sharedFileDownload,
   buildLoginRedirectUrl,
 } from './api-endpoints';
-export { default as request } from './request';
+export { default as request, getRefreshFailureKind } from './request';
+export * from './sessionNotice';
 export { dataService };
 import * as dataService from './data-service';
 /* provider identity */
