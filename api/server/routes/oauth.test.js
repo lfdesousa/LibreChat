@@ -75,6 +75,8 @@ jest.mock('@librechat/api', () => ({
   createSetBalanceConfig: jest.fn(() => (_req, _res, next) => next()),
   getOAuthFailureMessage: (...args) => mockGetOAuthFailureMessage(...args),
   redirectToAuthFailure: (...args) => mockRedirectToAuthFailure(...args),
+  /** The silent limiter's import (WU-FS): no Redis store, the in-memory default. */
+  limiterCache: () => undefined,
 }));
 
 jest.mock('~/server/middleware', () => ({

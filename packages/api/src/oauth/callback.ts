@@ -15,6 +15,10 @@ type LoginFunction = (
 export type OpenIDCallbackRequest = OAuthFailureRequest & {
   logIn?: LoginFunction;
   user?: unknown;
+  /** express-session: `regenerate` replaces `req.session` with a NEW session (new id, empty). */
+  session?: OAuthFailureRequest['session'] & {
+    regenerate?: (callback: (err?: unknown) => void) => void;
+  };
 };
 
 type OpenIDCallback = (err: unknown, user: unknown, info: unknown) => void;
@@ -89,6 +93,21 @@ export function logOpenIDCallbackFailure({
   );
 }
 
+/**
+ * Replaces the Express session with a new one (a new id) once the IdP has authenticated the user, so a
+ * session id that existed BEFORE the login (planted or stale) never carries the tokens stored after it.
+ * Without a `regenerate` (no express-session) there is nothing to replace.
+ */
+export function regenerateSession(req: OpenIDCallbackRequest): Promise<void> {
+  const regenerate = req.session?.regenerate;
+  if (typeof regenerate !== 'function') {
+    return Promise.resolve();
+  }
+  return new Promise((resolve, reject) => {
+    regenerate.call(req.session, (err?: unknown) => (err ? reject(err) : resolve()));
+  });
+}
+
 export function createOpenIDCallbackAuthenticator({
   passport,
   logger,
@@ -132,7 +151,17 @@ export function createOpenIDCallbackAuthenticator({
             logOpenIDCallbackFailure({ logger, req, err: loginErr, info, level: 'error' });
             return next(loginErr);
           }
-          return next();
+          if (typeof req.session?.regenerate !== 'function') {
+            return next();
+          }
+          /** The tokens the next handler stores land in the NEW session. */
+          return regenerateSession(req).then(
+            () => next(),
+            (regenerateErr: unknown) => {
+              logOpenIDCallbackFailure({ logger, req, err: regenerateErr, info, level: 'error' });
+              return next(regenerateErr);
+            },
+          );
         });
       },
     )(req, res, next);

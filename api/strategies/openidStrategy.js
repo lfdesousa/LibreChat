@@ -145,13 +145,18 @@ class CustomOpenIDStrategy extends OpenIDStrategy {
       );
     }
 
-    /** Generate nonce for federated providers that require it */
+    /**
+     * Generate a nonce for federated providers that require it, and ALWAYS for the silent
+     * re-authentication (`prompt=none`), whose id_token must be bound to its request. The value
+     * is never logged: it protects the authorization request.
+     */
+    const isSilent = options?.prompt === 'none';
     const shouldGenerateNonce = isEnabled(process.env.OPENID_GENERATE_NONCE);
-    if (shouldGenerateNonce && !params.has('nonce') && this._sessionKey) {
+    if ((isSilent || (shouldGenerateNonce && this._sessionKey)) && !params.has('nonce')) {
       const crypto = require('crypto');
       const nonce = crypto.randomBytes(16).toString('hex');
       params.set('nonce', nonce);
-      logger.debug('[openidStrategy] Generated nonce for federated provider:', nonce);
+      logger.debug('[openidStrategy] Generated nonce for authorization request');
     }
 
     return params;

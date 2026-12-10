@@ -396,6 +396,46 @@ describe('setupOpenId', () => {
       expect(params.get('audience')).toBe('librechat');
     });
 
+    describe('the silent re-authentication request (prompt=none), PILOT-IDLE-SESSION-LOGIN R38 / R53', () => {
+      const { logger } = require('@librechat/data-schemas');
+
+      it('always carries a nonce, even when OPENID_GENERATE_NONCE is off and the strategy has no session key', () => {
+        delete process.env.OPENID_GENERATE_NONCE;
+        const params = getLoginStrategy().authorizationRequestParams(
+          {},
+          { state: 's', prompt: 'none' },
+        );
+        expect(params.get('nonce')).toMatch(/^[0-9a-f]{32}$/);
+      });
+
+      it('the interactive request still carries no nonce unless OPENID_GENERATE_NONCE is on', () => {
+        delete process.env.OPENID_GENERATE_NONCE;
+        expect(getLoginStrategy().authorizationRequestParams({}, { state: 's' }).has('nonce')).toBe(
+          false,
+        );
+      });
+
+      it('R53: the nonce value appears in no log call of any level, silent or interactive', () => {
+        process.env.OPENID_GENERATE_NONCE = 'true';
+        const strategy = getLoginStrategy();
+        strategy._sessionKey = 'issuer-host';
+        const nonces = [
+          strategy.authorizationRequestParams({}, { state: 's', prompt: 'none' }).get('nonce'),
+          strategy.authorizationRequestParams({}, { state: 's' }).get('nonce'),
+        ];
+        const logged = ['debug', 'info', 'warn', 'error']
+          .flatMap((level) => logger[level].mock.calls)
+          .map((args) => JSON.stringify(args))
+          .join('\n');
+        expect(nonces.every((nonce) => typeof nonce === 'string' && nonce.length > 0)).toBe(true);
+        for (const nonce of nonces) {
+          expect(logged).not.toContain(nonce);
+        }
+        delete process.env.OPENID_GENERATE_NONCE;
+        delete strategy._sessionKey;
+      });
+    });
+
     it('does not add an authorization audience when OPENID_AUDIENCE is empty', () => {
       process.env.OPENID_AUDIENCE = ' , ';
 

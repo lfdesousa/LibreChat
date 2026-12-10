@@ -243,7 +243,8 @@ function freshSessionTokens(accessExpS, refreshToken = 'rt-0') {
 
 function mockRes() {
   const res = {};
-  for (const k of ['status', 'send', 'json', 'redirect', 'cookie']) res[k] = jest.fn(() => res);
+  for (const k of ['status', 'send', 'json', 'redirect', 'cookie', 'set'])
+    res[k] = jest.fn(() => res);
   return res;
 }
 
@@ -500,7 +501,8 @@ describe('CONSOLE-LONG-TURN-TOKEN-REFRESH v2 — the request token stays fresh f
     expect(openIdClient.refreshTokenGrant).toHaveBeenCalledTimes(1);
     expect(kc.maxInFlight).toBe(1);
     expect(expOf(fromSource)).toBeGreaterThan(nowS() + BUFFER_S);
-    expect(res2.status).toHaveBeenCalledWith(200);
+    /** PILOT-IDLE-SESSION-LOGIN ADDENDUM-3: without an id_token the browser is told to re-authenticate silently (no token), where the long-turn chain answered 200 with the access token. */
+    expect(res2.status).toHaveBeenCalledWith(401);
     expect(res2.status).not.toHaveBeenCalledWith(403);
   });
 

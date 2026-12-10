@@ -256,6 +256,7 @@ describe('refreshController – OpenID path', () => {
     res = {
       status: jest.fn().mockReturnThis(),
       send: jest.fn().mockReturnThis(),
+      set: jest.fn().mockReturnThis(),
       redirect: jest.fn(),
     };
   });
@@ -773,6 +774,7 @@ describe('refreshController – LibreChat path', () => {
     res = {
       status: jest.fn().mockReturnThis(),
       send: jest.fn().mockReturnThis(),
+      set: jest.fn().mockReturnThis(),
       redirect: jest.fn(),
     };
   });

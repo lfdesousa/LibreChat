@@ -84,6 +84,16 @@ const isOpenIdReuseUser = (strategy, user, openIdReuseUserId) =>
   strategy !== 'openidJwt' || getAuthenticatedUserId(user) === openIdReuseUserId;
 
 /**
+ * Seconds since the OpenID session's last refresh grant, or `undefined` for a request with no refreshed
+ * session. A rejection soon after a grant is the signal of a defect in what the refresh handed out.
+ */
+const getSinceRefreshSeconds = (req) => {
+  const lastRefreshedAt = Number(req.session?.openidTokens?.lastRefreshedAt);
+  const elapsed = Date.now() - lastRefreshedAt;
+  return Number.isFinite(lastRefreshedAt) && elapsed >= 0 ? Math.round(elapsed / 1000) : undefined;
+};
+
+/**
  * Custom Middleware to handle JWT authentication, with support for OpenID token reuse.
  * Switches between JWT and OpenID authentication based on cookies and environment settings.
  *
@@ -143,6 +153,7 @@ const requireJwtAuth = (req, res, next) => {
       reason_category: reasonCategory,
       recovery_classification: 'terminal_rejection',
       response_status: status || 401,
+      since_refresh_s: getSinceRefreshSeconds(req),
     });
     const log =
       fallbackAttempted || reasonCategory === 'malformed_jwt' ? logger.warn : logger.debug;
@@ -188,7 +199,11 @@ const requireJwtAuth = (req, res, next) => {
           ...(info?.code === ACCOUNT_DELETION_CODE && { code: ACCOUNT_DELETION_CODE }),
         });
       }
-      if (strategy === 'openidJwt' && getAuthenticatedUserId(user) !== openIdReuseUserId) {
+      /**
+       * On an OpenID session (`strategies[0] === 'openidJwt'`) EVERY strategy must name the session's bound user:
+       * a console-signed bearer of another user is refused on it, never accepted through the `jwt` fallback.
+       */
+      if (strategies[0] === 'openidJwt' && getAuthenticatedUserId(user) !== openIdReuseUserId) {
         if (index + 1 < strategies.length) {
           logOpenIdFallbackAttempt({
             fallbackStrategy: strategies[index + 1],

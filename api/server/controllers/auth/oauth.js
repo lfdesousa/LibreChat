@@ -21,6 +21,28 @@ const domains = {
   server: process.env.DOMAIN_SERVER,
 };
 
+/**
+ * Stores an OpenID login's tokenset in the server-side session (and the durable refresh-token session), as
+ * the callback does after a successful login. One function for the interactive callback and the silent one.
+ * @param {ServerRequest} req - `req.user` carries the tokenset
+ * @param {ServerResponse} res
+ */
+async function storeOpenIDLogin(req, res) {
+  if (req.user?.provider !== 'openid' || isEnabled(process.env.OPENID_REUSE_TOKENS) !== true) {
+    throw new Error('OpenID token reuse is not enabled for this login');
+  }
+  await syncUserEntraGroupMemberships(req.user, req.user.tokenset.access_token);
+  await storeOpenIDSession(
+    req.user._id.toString(),
+    req.user.tokenset.refresh_token,
+    req.user.tenantId,
+  );
+  setOpenIDAuthTokens(req.user.tokenset, req, res, {
+    userId: req.user._id.toString(),
+    tenantId: req.user.tenantId,
+  });
+}
+
 function createOAuthHandler(redirectUri = domains.client) {
   /**
    * A handler to process OAuth authentication results.
@@ -79,16 +101,7 @@ function createOAuthHandler(redirectUri = domains.client) {
         req.user.provider == 'openid' &&
         isEnabled(process.env.OPENID_REUSE_TOKENS) === true
       ) {
-        await syncUserEntraGroupMemberships(req.user, req.user.tokenset.access_token);
-        await storeOpenIDSession(
-          req.user._id.toString(),
-          req.user.tokenset.refresh_token,
-          req.user.tenantId,
-        );
-        setOpenIDAuthTokens(req.user.tokenset, req, res, {
-          userId: req.user._id.toString(),
-          tenantId: req.user.tenantId,
-        });
+        await storeOpenIDLogin(req, res);
       } else {
         await setAuthTokens(req.user._id, res, null, req);
       }
@@ -102,4 +115,5 @@ function createOAuthHandler(redirectUri = domains.client) {
 
 module.exports = {
   createOAuthHandler,
+  storeOpenIDLogin,
 };

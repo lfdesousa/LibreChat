@@ -334,4 +334,14 @@ describe('auth middleware logging helpers', () => {
     expect(getAuthFailureErrorName(err, info)).toBe('JsonWebTokenError');
     expect(getAuthFailureReasonCategory(err, info)).toBe('malformed_jwt');
   });
+
+  it('R17 (allow-list): `since_refresh_s` survives into the safe auth log context as a number, other free-form keys do not', () => {
+    const log = buildSafeAuthLogContext(createRequest(), createAuthState(), {
+      event_name: 'jwt_auth_rejected',
+      since_refresh_s: 330,
+      raw_token: 'not-allowed',
+    });
+    expect(log.since_refresh_s).toBe(330);
+    expect(log).not.toHaveProperty('raw_token');
+  });
 });

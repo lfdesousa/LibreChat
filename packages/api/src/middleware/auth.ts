@@ -35,6 +35,7 @@ const AUTH_LOG_EXTRA_KEYS = new Set([
   'recovery_classification',
   'response_status',
   'strategy_status',
+  'since_refresh_s',
 ]);
 
 export type AuthLogRequest = {
@@ -71,6 +72,7 @@ export type AuthFailureReasonCategory =
   | 'expired_jwt'
   | 'malformed_jwt'
   | 'principal_mismatch'
+  | 'audience_mismatch'
   | 'missing_or_unrecognized_token'
   | 'authentication_error';
 
@@ -296,6 +298,11 @@ export function getAuthFailureReasonCategory(
 
   if (reason.includes('user-id mismatch') || reason.includes('principal mismatch')) {
     return 'principal_mismatch';
+  }
+
+  /** A valid token for ANOTHER audience (`jwt audience invalid. expected: ...`) is not a malformed one. */
+  if (reason.includes('jwt audience invalid')) {
+    return 'audience_mismatch';
   }
 
   if (

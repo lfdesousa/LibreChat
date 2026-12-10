@@ -36,3 +36,22 @@ function saveSession(session) {
 }
 
 module.exports = { reloadSession, saveSession };
+
+/**
+ * @param {{session?: {regenerate?: Function}}|undefined} req
+ * @returns {Promise<void>} resolves once express-session has replaced `req.session` with a NEW session (new id,
+ *   empty); the old one is destroyed
+ */
+function regenerateSession(req) {
+  if (typeof req?.session?.regenerate !== 'function') {
+    return Promise.resolve();
+  }
+  return new Promise((resolve, reject) => {
+    const result = req.session.regenerate((err) => (err ? reject(err) : resolve()));
+    if (typeof result?.then === 'function') {
+      result.then(() => resolve(), reject);
+    }
+  });
+}
+
+module.exports.regenerateSession = regenerateSession;

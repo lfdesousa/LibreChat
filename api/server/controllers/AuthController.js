@@ -1,4 +1,3 @@
-const { createHash } = require('crypto');
 const cookies = require('cookie');
 const jwt = require('jsonwebtoken');
 const openIdClient = require('openid-client');
@@ -9,7 +8,6 @@ const {
   findOpenIDUser,
   getOpenIdIssuer,
   buildOpenIDRefreshParams,
-  OPENID_EXPIRY_BUFFER_SECONDS,
 } = require('@librechat/api');
 const {
   requestPasswordReset,
@@ -32,6 +30,21 @@ const { getGraphApiToken } = require('~/server/services/GraphTokenService');
 const { getOpenIdConfig, getOpenIdEmail, verifyOpenIdAccessToken } = require('~/strategies');
 const { withSessionLock } = require('~/server/services/AuditTraceAuth/refreshLock');
 const { reloadSession, saveSession } = require('~/server/services/AuditTraceAuth/settle');
+const { getBoundOpenIDUserId } = require('~/server/services/AuditTraceAuth/binding');
+const { refreshGrantWithRetry } = require('~/server/services/AuditTraceAuth/refreshGrant');
+const {
+  classifyRefreshFailure,
+} = require('~/server/services/AuditTraceAuth/classifyRefreshFailure');
+const {
+  SESSION_EXPIRED,
+  REFRESH_TOKEN_REJECTED,
+} = require('~/server/services/AuditTraceAuth/sessionFailureMessages');
+const {
+  REAUTH_REQUIRED,
+  isUnexpiredToken,
+  setRefreshOutcome,
+  chooseRefreshAnswerToken,
+} = require('~/server/services/AuditTraceAuth/refreshOutcome');
 
 const AUTH_REFRESH_USER_PROJECTION = '-password -__v -totpSecret -backupCodes -federatedTokens';
 /**
@@ -87,37 +100,6 @@ const getValidOpenIDReuseUserId = (parsedCookies) => {
   }
 };
 
-/**
- * The user a refresh is bound to, tied to the refresh token actually PRESENTED:
- *  1. the server-side `userId` the session record carries (written at login and preserved by
- *     every refresh, so a refresh token the mid-turn source rotated never breaks the binding);
- *  2. else the signed `openid_user_id` cookie whose `refreshTokenHash` equals the hash of the
- *     presented refresh token (a signed binding minted for ANOTHER token does not count);
- *  3. else `null`: no binding, no identity.
- */
-const getBoundOpenIDUserId = (req, parsedCookies, presentedRefreshToken) => {
-  const sessionUserId = req.session?.openidTokens?.userId;
-  if (typeof sessionUserId === 'string' && sessionUserId) {
-    return sessionUserId;
-  }
-  const signed = parsedCookies.openid_user_id;
-  if (!signed || !process.env.JWT_REFRESH_SECRET) {
-    return null;
-  }
-  try {
-    const payload = jwt.verify(signed, process.env.JWT_REFRESH_SECRET);
-    const hash = createHash('sha256').update(presentedRefreshToken).digest('base64url');
-    return typeof payload === 'object' &&
-      payload != null &&
-      typeof payload.id === 'string' &&
-      payload.refreshTokenHash === hash
-      ? payload.id
-      : null;
-  } catch {
-    return null;
-  }
-};
-
 const isRecentOpenIDSessionRefresh = (openidTokens) => {
   const lastRefreshedAt = Number(openidTokens?.lastRefreshedAt);
   const elapsed = Date.now() - lastRefreshedAt;
@@ -126,33 +108,23 @@ const isRecentOpenIDSessionRefresh = (openidTokens) => {
   );
 };
 
+/**
+ * What the session can answer with, without an IdP refresh, when it was refreshed recently:
+ *  - `{ token, type }`: its still-valid id_token (the console's own gate accepts it);
+ *  - `{ reauthRequired: true }`: the last grant came WITHOUT an id_token (its access token is still alive but
+ *    the console's gate refuses it), so a second grant cannot help: the browser must re-authenticate silently;
+ *  - `null`: nothing alive, the caller makes a grant.
+ * The access token is never a candidate: it never reaches the browser.
+ */
 const getReusableOpenIDSessionToken = (openidTokens) => {
   if (!isRecentOpenIDSessionRefresh(openidTokens)) {
     return null;
   }
-
-  const candidates = [
-    { token: openidTokens?.idToken, type: 'id_token' },
-    { token: openidTokens?.accessToken, type: 'access_token' },
-  ];
-  const now = Math.floor(Date.now() / 1000);
-
-  for (const candidate of candidates) {
-    if (!candidate.token) {
-      continue;
-    }
-    /** Decode only: tokens are from the trusted server-side session; expiry gates reuse. */
-    const decoded = jwt.decode(candidate.token);
-    if (
-      decoded &&
-      typeof decoded === 'object' &&
-      decoded.exp > now + OPENID_EXPIRY_BUFFER_SECONDS
-    ) {
-      return candidate;
-    }
+  const answer = chooseRefreshAnswerToken({ sessionIdToken: openidTokens?.idToken });
+  if (answer) {
+    return answer;
   }
-
-  return null;
+  return isUnexpiredToken(openidTokens?.accessToken) ? { reauthRequired: true } : null;
 };
 
 const resetPasswordRequestController = async (req, res) => {
@@ -207,6 +179,25 @@ const revokeSupersededCookieSession = async (userId, parsedCookies, ...keptRefre
 };
 
 /**
+ * No bearer the console accepts is at hand: no token, the outcome header, and the browser re-authenticates
+ * silently (`GET /oauth/openid/silent`). The console never signs a token for an OpenID session.
+ * One warn per recovering GRANT (the reuse window answers the same without a log line).
+ */
+const sendReauthRequired = (res, flags) => {
+  if (flags) {
+    logger.warn(
+      '[refreshController] OpenID refresh without a usable id_token; silent re-authentication required',
+      {
+        event_name: 'refresh_reauth_required',
+        ...flags,
+      },
+    );
+  }
+  setRefreshOutcome(res, REAUTH_REQUIRED);
+  return res.status(401).send({ message: 'Silent re-authentication required' });
+};
+
+/**
  * A refresh answered WITHOUT an id_token (`tokenset.claims()` is undefined): identity cannot come
  * from the grant, so it comes from the binding to the presented refresh token plus the `sub` of the
  * new access token, verified by the OpenID JWT strategy's own verifier (JWKS signature, issuer
@@ -223,6 +214,7 @@ const completeRefreshWithoutIdToken = async ({
 }) => {
   const denied = (reason) => {
     logger.warn(`[refreshController] OpenID refresh without id_token refused: ${reason}`);
+    setRefreshOutcome(res, REFRESH_TOKEN_REJECTED);
     return res.status(401).redirect('/login');
   };
   const boundUserId = getBoundOpenIDUserId(req, parsedCookies, refreshToken);
@@ -241,7 +233,7 @@ const completeRefreshWithoutIdToken = async ({
   }
   const activeRefreshToken = tokenset.refresh_token || refreshToken;
   await storeOpenIDSession(user._id.toString(), activeRefreshToken, user.tenantId, refreshToken);
-  const token = setOpenIDAuthTokens(tokenset, req, res, {
+  setOpenIDAuthTokens(tokenset, req, res, {
     userId: user._id.toString(),
     existingRefreshToken: refreshToken,
     tenantId: user.tenantId,
@@ -253,7 +245,15 @@ const completeRefreshWithoutIdToken = async ({
     activeRefreshToken,
   );
   await saveSession(req.session);
-  return res.status(200).send({ token, user: sanitizeUserForAuthResponse(user) });
+  /** The session keeps the refreshed tokens (the BFF calls and the mid-turn source use them). */
+  const answer = chooseRefreshAnswerToken({ sessionIdToken: req.session?.openidTokens?.idToken });
+  if (!answer) {
+    return sendReauthRequired(res, {
+      has_access_token: Boolean(tokenset.access_token),
+      has_refresh_token: Boolean(tokenset.refresh_token),
+    });
+  }
+  return res.status(200).send({ token: answer.token, user: sanitizeUserForAuthResponse(user) });
 };
 
 /**
@@ -280,6 +280,9 @@ const serveReusableOpenIDSession = async (req, res, parsedCookies) => {
   const user = await getUserById(reuseUserId, AUTH_REFRESH_USER_PROJECTION);
   if (!user) {
     return undefined;
+  }
+  if (reusableSessionToken.reauthRequired) {
+    return sendReauthRequired(res);
   }
   const cloudFrontCookiesSet = setCloudFrontAuthCookies(req, res, user);
   logger.debug('[refreshController] OpenID session token reused', {
@@ -310,6 +313,7 @@ const refreshOpenIdSession = async (req, res, parsedCookies) => {
   const refreshToken = req.session?.openidTokens?.refreshToken || parsedCookies.refreshToken;
 
   if (!refreshToken) {
+    setRefreshOutcome(res, SESSION_EXPIRED);
     return res.status(200).send('Refresh token not provided');
   }
 
@@ -325,10 +329,8 @@ const refreshOpenIdSession = async (req, res, parsedCookies) => {
       has_scope: Boolean(process.env.OPENID_SCOPE),
       has_refresh_audience: Boolean(process.env.OPENID_REFRESH_AUDIENCE),
     });
-    const tokenset = await openIdClient.refreshTokenGrant(
-      openIdConfig,
-      refreshToken,
-      refreshParams,
+    const tokenset = await refreshGrantWithRetry(() =>
+      openIdClient.refreshTokenGrant(openIdConfig, refreshToken, refreshParams),
     );
     logger.debug('[refreshController] OpenID refresh succeeded', {
       has_access_token: Boolean(tokenset.access_token),
@@ -365,6 +367,7 @@ const refreshOpenIdSession = async (req, res, parsedCookies) => {
       logger.warn(
         `[refreshController] Redirecting to /login: error=${error ?? 'null'}, user=${user ? 'exists' : 'null'}`,
       );
+      setRefreshOutcome(res, REFRESH_TOKEN_REJECTED);
       return res.status(401).redirect('/login');
     }
 
@@ -400,6 +403,7 @@ const refreshOpenIdSession = async (req, res, parsedCookies) => {
     return res.status(200).send({ token, user: sanitizeUserForAuthResponse(user) });
   } catch (error) {
     logger.error('[refreshController] OpenID token refresh error', error);
+    setRefreshOutcome(res, classifyRefreshFailure(error).code);
     return res.status(403).send('Invalid OpenID refresh token');
   }
 };
@@ -416,6 +420,7 @@ const refreshController = async (req, res) => {
      */
     await reloadOpenIDSession(req);
     if (!(req.session?.openidTokens?.refreshToken || parsedCookies.refreshToken)) {
+      setRefreshOutcome(res, SESSION_EXPIRED);
       return res.status(200).send('Refresh token not provided');
     }
     return withSessionLock(req.sessionID, () => refreshOpenIdSession(req, res, parsedCookies));
