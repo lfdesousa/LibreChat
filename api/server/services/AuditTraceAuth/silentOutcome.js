@@ -42,16 +42,19 @@ const documentFor = (outcome) => {
 /**
  * @param {import('express').Response} res
  * @param {typeof SILENT_OUTCOMES[number]} outcome
- * @param {{ status?: number, reason?: string }} [detail] - `reason` is a fixed word, never a value of the request
+ * @param {{ status?: number, reason?: string, errorClass?: string }} [detail] - `reason` is a fixed word, never a value of the request; `errorClass` is an error's `name`, never its message
  * @returns {import('express').Response}
  */
-function sendSilentOutcome(res, outcome, { status = 200, reason } = {}) {
+function sendSilentOutcome(res, outcome, { status = 200, reason, errorClass } = {}) {
   const closed = SILENT_OUTCOMES.includes(outcome) ? outcome : 'failed';
   const log = closed === 'failed' ? logger.warn : logger.info;
   log.call(logger, '[silentReauth] silent re-authentication answered', {
     event_name: 'silent_reauth_completed',
     outcome: closed,
     ...(reason ? { reason } : {}),
+    ...(typeof errorClass === 'string' && /^\w{1,64}$/.test(errorClass)
+      ? { error_class: errorClass }
+      : {}),
   });
   res.set('Cache-Control', 'no-store');
   res.set('Content-Type', 'text/html; charset=utf-8');

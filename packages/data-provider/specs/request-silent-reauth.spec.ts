@@ -327,6 +327,68 @@ describe('WU-FC: silent re-authentication in the one refresh function', () => {
     });
   });
 
+  it('A4: before opening a frame the recovery asks the refresh endpoint ONCE more (another tab may have recovered): no frame when that answers a token', async () => {
+    let calls = 0;
+    mockAdapter.mockImplementation((config: InternalAxiosRequestConfig) => {
+      if (!isRefresh(config)) {
+        return ok(config, {});
+      }
+      calls += 1;
+      return calls === 1 ? refused(config, 401, REAUTH) : ok(config, { token: 'fresh' });
+    });
+    await expect(dataRequest.refreshToken()).resolves.toMatchObject({ token: 'fresh' });
+    expect([calls, frames().length, hrefWrites]).toEqual([2, 0, []]);
+  });
+
+  describe('F2: `authenticatedFetch` (the generation-control POSTs of the stream hooks) navigates only on an ENDED session', () => {
+    const realFetch = global.fetch;
+    afterEach(() => {
+      global.fetch = realFetch;
+    });
+    const unauthorized = () => new Response(null, { status: 401 });
+    const run = async () => {
+      global.fetch = jest.fn(async () => unauthorized()) as unknown as typeof fetch;
+      const response = await dataRequest.authenticatedFetch('/api/agents/chat/abort', {
+        method: 'POST',
+      });
+      return { status: response.status, fetchCalls: (global.fetch as jest.Mock).mock.calls.length };
+    };
+    const refreshRefuses = (status: number, outcome?: string) =>
+      mockAdapter.mockImplementation((config: InternalAxiosRequestConfig) =>
+        isRefresh(config) ? refused(config, status, outcome) : ok(config, {}),
+      );
+
+    it.each([
+      ['sovereign_refresh_failed', 403, 'sovereign_refresh_failed'],
+      ['a 401 without the outcome header', 401, undefined],
+    ])(
+      '%s: no navigation, no stored notice, the caller gets the 401 once',
+      async (_name, status, outcome) => {
+        refreshRefuses(status, outcome);
+        expect(await run()).toEqual({ status: 401, fetchCalls: 1 });
+        expect([hrefWrites, window.sessionStorage.getItem(NOTICE_KEY)]).toEqual([[], null]);
+      },
+    );
+
+    it('an ended outcome navigates to the login page once and stores the EXPIRED notice', async () => {
+      refreshRefuses(403, 'sovereign_sso_session_ended');
+      expect((await run()).status).toBe(401);
+      expect([hrefWrites.length, window.sessionStorage.getItem(NOTICE_KEY)]).toEqual([
+        1,
+        'expired',
+      ]);
+    });
+
+    it('a 200 without a token (no session left) navigates and stores the EXPIRED notice', async () => {
+      mockAdapter.mockImplementation((config: InternalAxiosRequestConfig) => ok(config, {}));
+      expect((await run()).status).toBe(401);
+      expect([hrefWrites.length, window.sessionStorage.getItem(NOTICE_KEY)]).toEqual([
+        1,
+        'expired',
+      ]);
+    });
+  });
+
   describe('R30 / R19: who navigates, and which notice is stored', () => {
     const rejectRefresh = (status: number, outcome?: string) =>
       mockAdapter.mockImplementation((config: InternalAxiosRequestConfig) =>

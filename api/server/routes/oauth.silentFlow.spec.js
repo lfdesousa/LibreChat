@@ -23,6 +23,23 @@ const mockCheckDomainAllowed = jest.fn((_req, _res, next) => next());
 const mockStoreLogin = jest.fn(async () => undefined);
 const mockLoginLimiter = jest.fn((_req, _res, next) => next());
 
+/**
+ * Every test starts from the same doubles: `jest.clearAllMocks()` only clears calls and leaves a `mockImplementation`
+ * set by an earlier test in place, which made a test depend on the order of the file (R41 under seeds 20261211, 1, 3).
+ */
+const resetDoubles = () => {
+  jest.resetAllMocks();
+  mockOAuthHandler.mockImplementation((_req, res) => res.status(204).end());
+  mockInteractiveAuthenticator.mockImplementation((_req, _res, next) => next());
+  mockSetBalanceConfig.mockImplementation((_req, _res, next) => next());
+  mockPassportAuthenticate.mockImplementation(() => (_req, _res, next) => next());
+  mockCheckBan.mockImplementation(async () => undefined);
+  mockCheckDomainAllowed.mockImplementation((_req, _res, next) => next());
+  mockStoreLogin.mockImplementation(async () => undefined);
+  mockLoginLimiter.mockImplementation((_req, _res, next) => next());
+  mockRandomState.mockReturnValue('state-1');
+};
+
 jest.mock('passport', () => ({ authenticate: (...args) => mockPassportAuthenticate(...args) }));
 jest.mock('openid-client', () => ({ randomState: (...args) => mockRandomState(...args) }));
 jest.mock('@librechat/data-schemas', () => ({ logger: mockLogger }));
@@ -178,13 +195,7 @@ const allLogText = () =>
     .join('\n');
 
 describe('WU-FS: the silent callback answers outcome documents only (ADDENDUM-3 and -4)', () => {
-  beforeEach(() => {
-    jest.clearAllMocks();
-    mockRandomState.mockReturnValue('state-1');
-    mockCheckBan.mockImplementation(async () => undefined);
-    mockCheckDomainAllowed.mockImplementation((_req, _res, next) => next());
-    mockSetBalanceConfig.mockImplementation((_req, _res, next) => next());
-  });
+  beforeEach(resetDoubles);
 
   const startThenCallback = async (verdict, { sessionInit } = {}) => {
     const { app, holder } = createApp(sessionInit);
@@ -214,18 +225,65 @@ describe('WU-FS: the silent callback answers outcome documents only (ADDENDUM-3 
     expect(mockOAuthHandler).not.toHaveBeenCalled();
   });
 
-  it('R38: success: ok, the document holds no token, the session id changed BEFORE the tokens were stored in the new session', async () => {
+  it('R38: success: ok, the document holds no token, the login is stored FIRST and the session id then changes with the tokens carried into the new session', async () => {
+    const seen = {};
     mockStoreLogin.mockImplementation(async (req) => {
-      /** What `setOpenIDAuthTokens` does: write into WHATEVER `req.session` is now. */
+      /** What `setOpenIDAuthTokens` does: write into the session that is current at that moment. */
+      seen.sessionIdAtStore = req.sessionID;
       req.session.openidTokens = { userId: BOUND, refreshToken: 'rt-new' };
     });
     const { holder, callback } = await startThenCallback({ user: USER_A });
     expect([isDocument(callback), outcomeOf(callback)]).toEqual([true, 'ok']);
     expect(callback.text).not.toMatch(/eyJ|rt-new|access_token|id_token/);
     expect(callback.headers['cache-control']).toBe('no-store');
+    expect(seen.sessionIdAtStore).toBe('sid-0');
     expect(holder.sessionID).toBe('sid-1');
     expect(holder.session.openidTokens).toEqual({ userId: BOUND, refreshToken: 'rt-new' });
     expect(mockOAuthHandler).not.toHaveBeenCalled();
+  });
+
+  it('R38 (store throws): nothing is stored and the session the user arrived with is untouched, id and content', async () => {
+    mockStoreLogin.mockImplementation(async () => {
+      throw new TypeError('store down: SENTINEL-STORE-MESSAGE');
+    });
+    const { app, holder } = createApp();
+    scriptedStrategy({ user: USER_A });
+    await silentStart(app);
+    const before = snapshot(holder.session);
+    const callback = await request(app)
+      .get('/oauth/openid/callback?code=c1&state=state-1')
+      .set(FRAME_CALLBACK);
+    expect([
+      isDocument(callback),
+      outcomeOf(callback),
+      holder.sessionID,
+      holder.regenerations,
+    ]).toEqual([true, 'failed', 'sid-0', 0]);
+    expect(snapshot(holder.session)).toEqual(before);
+  });
+
+  it('A7: a failed step logs the error CLASS and never its message', async () => {
+    mockStoreLogin.mockImplementation(async () => {
+      throw new TypeError('store down: SENTINEL-STORE-MESSAGE');
+    });
+    await startThenCallback({ user: USER_A });
+    const logged = allLogText();
+    expect(logged).toContain('step_failed');
+    expect(logged).toContain('TypeError');
+    expect(logged).not.toContain('SENTINEL-STORE-MESSAGE');
+  });
+
+  it('F1: the document posts to the console origin (DOMAIN_CLIENT) and never to the wildcard', async () => {
+    const { callback } = await startThenCallback({ idpError: 'login_required' });
+    const target = /postMessage\((\{.*?\}),("[^"]*")\)/.exec(callback.text);
+    expect(target).not.toBeNull();
+    expect(JSON.parse(target[2])).toBe(new URL(process.env.DOMAIN_CLIENT).origin);
+    expect(JSON.parse(target[2])).not.toBe('*');
+    expect(JSON.parse(target[1])).toEqual({
+      type: 'audittrace-silent-reauth',
+      outcome: 'login_required',
+    });
+    expect(callback.text).not.toMatch(/postMessage\([^)]*['"]\*['"]\)/);
   });
 
   it('R39: the SSO session belongs to another user: principal_mismatch, nothing stored, session unchanged', async () => {
@@ -309,8 +367,10 @@ describe('WU-FS: the silent callback answers outcome documents only (ADDENDUM-3 
           expected,
         ]);
         expect(mockOAuthHandler).not.toHaveBeenCalled();
+        /** Nothing stored and the session untouched, for every refusal and for a throwing store alike. */
+        expect(holder.sessionID).toBe('sid-0');
+        expect(holder.regenerations).toBe(0);
         if (_name !== 'a throwing store') {
-          expect(holder.sessionID).toBe('sid-0');
           expect(mockStoreLogin).not.toHaveBeenCalled();
         }
       },
@@ -427,10 +487,7 @@ describe('Fetch Metadata of the silent start: the 9 measured cases of ADDENDUM-4
     ['typed_address', 'none', 'document', false],
   ];
 
-  beforeEach(() => {
-    jest.clearAllMocks();
-    mockRandomState.mockReturnValue('state-1');
-  });
+  beforeEach(resetDoubles);
 
   it.each(MEASURED)('%s (%s / %s): accepted=%s', async (_name, site, dest, accepted) => {
     const { app } = createApp();

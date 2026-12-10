@@ -86,7 +86,7 @@ async function runStep(step, req) {
  *   `sub` differs from the bound user ........................ principal_mismatch (nothing stored)
  *   the domain is refused, the user or the address is banned . login_required (the interactive login then shows the real refusal)
  *   any step throws .......................................... failed (nothing stored)
- *   all pass ................................................. ok (tokenset stored as the interactive callback does, session id regenerated)
+ *   all pass ................................................. ok (tokenset stored as the interactive callback does, THEN the session id regenerated and the tokens carried over)
  * A callback carrying an EARLIER silent `state` is answered `retry` and the strategy is not called.
  *
  * @param {object} deps
@@ -137,11 +137,20 @@ function createSilentCallback({
       if (req.banned || banSink.refused) {
         return sendSilentOutcome(res, 'login_required', { reason: 'banned' });
       }
-      await regenerateSession(req);
+      /**
+       * Store FIRST: a store that throws leaves the session the user arrived with intact (nothing stored, id unchanged).
+       * Only then is the id replaced, and the stored tokens are carried into the new session.
+       */
       await storeLogin(req, res);
+      const carried = req.session?.openidTokens;
+      await regenerateSession(req);
+      if (carried !== undefined) {
+        req.session.openidTokens = carried;
+      }
       return sendSilentOutcome(res, 'ok');
-    } catch {
-      return sendSilentOutcome(res, 'failed', { reason: 'step_failed' });
+    } catch (error) {
+      /** The class names the failing layer for the operator; the message may hold values and is never logged. */
+      return sendSilentOutcome(res, 'failed', { reason: 'step_failed', errorClass: error?.name });
     }
   };
 }

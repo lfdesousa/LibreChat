@@ -318,6 +318,18 @@ describe('WU-R: silent re-authentication, the console never issues a token (PILO
       });
     });
 
+    it('A3: the answer logs the warn event `refresh_reauth_required` (the live counters count it) and no token value', async () => {
+      const { logger } = require('@librechat/data-schemas');
+      logger.warn.mockClear();
+      idle();
+      await refresh(session);
+      const events = logger.warn.mock.calls.filter(
+        ([, context]) => context?.event_name === 'refresh_reauth_required',
+      );
+      expect(events.length).toBeGreaterThanOrEqual(1);
+      expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(lastAccess);
+    });
+
     it('R32: the access token never reaches the browser, on the grant answer or inside the reuse window', async () => {
       idle();
       const first = await refresh(session);
