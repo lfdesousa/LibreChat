@@ -193,6 +193,9 @@ export const loginGoogle = () => `${BASE_URL}/api/auth/google`;
 export const refreshToken = (retry?: boolean) =>
   `${BASE_URL}/api/auth/refresh${retry === true ? '?retry=true' : ''}`;
 
+/** The silent re-authentication start, opened in a hidden frame of the console's own page. */
+export const silentReauth = () => `${BASE_URL}/oauth/openid/silent`;
+
 export const requestPasswordReset = () => `${BASE_URL}/api/auth/requestPasswordReset`;
 
 export const resetPassword = () => `${BASE_URL}/api/auth/resetPassword`;

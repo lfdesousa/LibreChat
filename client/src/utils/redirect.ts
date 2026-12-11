@@ -9,6 +9,15 @@ export function isSafeRedirect(url: string): boolean {
   if (!url.startsWith('/') || url.startsWith('//') || url.includes('\\')) {
     return false;
   }
+  /** A URL parser drops tab and newline characters, so `/\t/evil.example` is a path to a string check and another origin to the browser:
+   *  the property that matters is the origin identity, not the shape of the string. */
+  try {
+    if (new URL(url, window.location.origin).origin !== window.location.origin) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
   const path = url.split('?')[0].split('#')[0];
   return !LOGIN_PATH_RE.test(path);
 }

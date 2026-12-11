@@ -83,7 +83,8 @@ const makeToken = (expS) =>
   jwt.sign({ sub: SUB, exp: expS }, 'unit-only-secret', { noTimestamp: true });
 const mockRes = () => {
   const res = {};
-  for (const k of ['status', 'send', 'json', 'redirect', 'cookie']) res[k] = jest.fn(() => res);
+  for (const k of ['status', 'send', 'json', 'redirect', 'cookie', 'set'])
+    res[k] = jest.fn(() => res);
   return res;
 };
 
@@ -180,7 +181,7 @@ describe('Session documents after mid-turn rotations (A2, review r1 F1)', () => 
     expect(deleteOpenIDSessionDocument).not.toHaveBeenCalled();
   });
 
-  it('the browser refresh is answered WITHOUT an id_token (the verifier returns the bound sub): 200 and only rt-2 has a document', async () => {
+  it('the browser refresh is answered WITHOUT an id_token (the verifier returns the bound sub): the browser is asked to re-authenticate and only rt-2 has a document', async () => {
     getUserById.mockResolvedValue(USER);
     advance(280);
     await midTurnRefresh();
@@ -190,7 +191,8 @@ describe('Session documents after mid-turn rotations (A2, review r1 F1)', () => 
     advance(280);
     const res = mockRes();
     await refreshController(request(), res);
-    expect(res.status).toHaveBeenCalledWith(200);
+    /** PILOT-IDLE-SESSION-LOGIN ADDENDUM-3: without an id_token the browser is told to re-authenticate silently (no token), where the long-turn chain answered 200 with the access token. */
+    expect(res.status).toHaveBeenCalledWith(401);
     expect(findOpenIDUser).not.toHaveBeenCalled();
     expect(session.openidTokens.refreshToken).toBe('rt-2');
     expect([...mockDocs]).toEqual(['rt-2']);

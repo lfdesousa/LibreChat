@@ -11,8 +11,15 @@ const {
   getOAuthFailureMessage,
   redirectToAuthFailure,
 } = require('@librechat/api');
-const { checkDomainAllowed, loginLimiter, logHeaders } = require('~/server/middleware');
-const { createOAuthHandler } = require('~/server/controllers/auth/oauth');
+const { checkBan, checkDomainAllowed, loginLimiter, logHeaders } = require('~/server/middleware');
+const { createOAuthHandler, storeOpenIDLogin } = require('~/server/controllers/auth/oauth');
+const { createOAuthLimiter } = require('~/server/services/AuditTraceAuth/oauthLimiter');
+const { createSilentStart } = require('~/server/services/AuditTraceAuth/silentStart');
+const {
+  createSilentCallback,
+  createCallbackDispatcher,
+} = require('~/server/services/AuditTraceAuth/silentCallback');
+const silentLimiter = require('~/server/middleware/limiters/silentLimiter');
 const { findBalanceByUser, upsertBalanceFields } = require('~/models');
 const { getAppConfig } = require('~/server/services/Config');
 
@@ -35,7 +42,8 @@ const authFailureRedirectOptions = {
 };
 
 router.use(logHeaders);
-router.use(loginLimiter);
+/** The login limiter counts per address; the silent re-authentication pair has its own per-user budget. */
+router.use(createOAuthLimiter(loginLimiter));
 
 const oauthHandler = createOAuthHandler();
 const authenticateOpenIDCallback = createOpenIDCallbackAuthenticator({
@@ -120,12 +128,30 @@ router.get('/openid', (req, res, next) => {
   })(req, res, next);
 });
 
-router.get(
-  '/openid/callback',
+/**
+ * Silent re-authentication (PILOT-IDLE-SESSION-LOGIN): the same login strategy with `prompt=none`, started
+ * from a hidden frame of the console's own page. It answers outcome documents only, never a redirect.
+ */
+router.get('/openid/silent', ...createSilentStart({ passport, randomState, silentLimiter }));
+
+const interactiveOpenIDCallback = express.Router();
+interactiveOpenIDCallback.use(
   authenticateOpenIDCallback,
   setBalanceConfig,
   checkDomainAllowed,
   oauthHandler,
+);
+const silentOpenIDCallback = createSilentCallback({
+  passport,
+  setBalanceConfig,
+  checkDomainAllowed,
+  checkBan,
+  storeLogin: storeOpenIDLogin,
+});
+
+router.get(
+  '/openid/callback',
+  createCallbackDispatcher(silentOpenIDCallback, interactiveOpenIDCallback),
 );
 
 /**

@@ -1,7 +1,12 @@
 import { useEffect, useState } from 'react';
 import { OpenIDIcon, useToastContext } from '@librechat/client';
-import { ErrorTypes, registerPage } from 'librechat-data-provider';
 import { useOutletContext, useSearchParams, useLocation } from 'react-router-dom';
+import {
+  ErrorTypes,
+  registerPage,
+  sentinelForNotice,
+  readAndRemoveSessionNotice,
+} from 'librechat-data-provider';
 import type { TLoginLayoutContext } from '~/common';
 import { getLoginError, persistRedirectToSession } from '~/utils';
 import { ErrorMessage } from '~/components/Auth/ErrorMessage';
@@ -25,6 +30,15 @@ function Login() {
   const disableAutoRedirect = searchParams.get('redirect') === 'false';
 
   const [isAutoRedirectDisabled, setIsAutoRedirectDisabled] = useState(disableAutoRedirect);
+
+  /** A full-page navigation to the login page cannot carry the context error: the notice is stored by the request layer,
+   *  read and removed here in one step (so it shows once, never on a first visit), and shown through the same error text. */
+  useEffect(() => {
+    const notice = readAndRemoveSessionNotice();
+    if (notice != null) {
+      setError(sentinelForNotice(notice));
+    }
+  }, [setError]);
 
   useEffect(() => {
     const redirectTo = searchParams.get('redirect_to');

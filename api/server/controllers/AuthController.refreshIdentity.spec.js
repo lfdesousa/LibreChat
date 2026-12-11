@@ -127,7 +127,8 @@ function cookieHeader({ bindingFor }) {
 }
 function mockRes() {
   const res = {};
-  for (const k of ['status', 'send', 'json', 'redirect', 'cookie']) res[k] = jest.fn(() => res);
+  for (const k of ['status', 'send', 'json', 'redirect', 'cookie', 'set'])
+    res[k] = jest.fn(() => res);
   return res;
 }
 function refreshAnswers(accessToken) {
@@ -175,13 +176,18 @@ describe('CONSOLE-LONG-TURN-TOKEN-REFRESH ADDENDUM-2 — refreshController ident
     process.env = { ...envBefore };
   });
 
-  it("R6' — binding to the presented refresh token and a verified sub equal to the bound openidId: 200 with the new token", async () => {
+  it("R6' — binding to the presented refresh token and a verified sub equal to the bound openidId: the identity checks pass, the session is stored, the browser is asked to re-authenticate (no token)", async () => {
     refreshAnswers(signAccess(SUB_A));
     const res = mockRes();
     await refreshController(boundReq(), res);
-    expect(res.status).toHaveBeenCalledWith(200);
-    expect(res.send).toHaveBeenCalledWith(
-      expect.objectContaining({ token: 'app-token-after-refresh' }),
+    /** PILOT-IDLE-SESSION-LOGIN ADDENDUM-3: without an id_token the browser is told to re-authenticate silently (no token), where the long-turn chain answered 200 with the access token. */
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(res.set).toHaveBeenCalledWith(
+      'X-AuditTrace-Refresh-Outcome',
+      'sovereign_reauth_required',
+    );
+    expect(res.send).not.toHaveBeenCalledWith(
+      expect.objectContaining({ token: expect.anything() }),
     );
     expect(verifyOpenIdAccessToken).toHaveBeenCalledTimes(1);
     expect(storeOpenIDSession).toHaveBeenCalledWith('user-A', 'rt-1', undefined, PRESENTED_RT);
@@ -226,7 +232,7 @@ describe('CONSOLE-LONG-TURN-TOKEN-REFRESH ADDENDUM-2 — refreshController ident
     expect401(res);
   });
 
-  it('R24 — after a mid-turn rotation the session holds userId + the NEW refresh token while the cookie hash names the old one: 200', async () => {
+  it('R24 — after a mid-turn rotation the session holds userId + the NEW refresh token while the cookie hash names the old one: the grant runs on the NEW token and the identity holds', async () => {
     refreshAnswers(signAccess(SUB_A));
     const res = mockRes();
     await refreshController(
@@ -237,8 +243,12 @@ describe('CONSOLE-LONG-TURN-TOKEN-REFRESH ADDENDUM-2 — refreshController ident
       res,
     );
     expect(openIdClient.refreshTokenGrant.mock.calls[0][1]).toBe('rt-7');
-    expect(res.status).toHaveBeenCalledWith(200);
-    expect(res.status).not.toHaveBeenCalledWith(401);
+    /** PILOT-IDLE-SESSION-LOGIN ADDENDUM-3: without an id_token the browser is told to re-authenticate silently (no token), where the long-turn chain answered 200 with the access token. */
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(res.set).toHaveBeenCalledWith(
+      'X-AuditTrace-Refresh-Outcome',
+      'sovereign_reauth_required',
+    );
     expect(res.status).not.toHaveBeenCalledWith(403);
   });
 
@@ -265,7 +275,12 @@ describe('CONSOLE-LONG-TURN-TOKEN-REFRESH ADDENDUM-2 — refreshController ident
     req.session.reload = jest.fn((cb) => cb(new Error('session gone from the store')));
     await refreshController(req, res);
     expect(req.session.reload).toHaveBeenCalled();
-    expect(res.status).toHaveBeenCalledWith(200);
+    /** PILOT-IDLE-SESSION-LOGIN ADDENDUM-3: without an id_token the browser is told to re-authenticate silently (no token), where the long-turn chain answered 200 with the access token. */
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(res.set).toHaveBeenCalledWith(
+      'X-AuditTrace-Refresh-Outcome',
+      'sovereign_reauth_required',
+    );
     expect(res.status).not.toHaveBeenCalledWith(403);
   });
 
@@ -309,7 +324,7 @@ describe('CONSOLE-LONG-TURN-TOKEN-REFRESH ADDENDUM-2 — refreshController ident
       },
       res,
     );
-    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.status).toHaveBeenCalledWith(401);
     expect(deleteOpenIDSessionDocument).toHaveBeenCalledTimes(1);
     expect(deleteOpenIDSessionDocument).toHaveBeenCalledWith('user-A', 'rt-login');
   });
@@ -318,7 +333,7 @@ describe('CONSOLE-LONG-TURN-TOKEN-REFRESH ADDENDUM-2 — refreshController ident
     refreshAnswers(signAccess(SUB_A));
     const res = mockRes();
     await refreshController(boundReq(), res);
-    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.status).toHaveBeenCalledWith(401);
     expect(deleteOpenIDSessionDocument).not.toHaveBeenCalled();
   });
 });
