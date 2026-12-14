@@ -226,24 +226,22 @@ describe('AuditTraceMemory adapter (M3-WU-D2-2)', () => {
   });
 
   describe('setMemory / deleteMemory — PUT/DELETE map to the right endpoint, composite-key round trip', () => {
-    it('PUT targets /memory/procedural/{filename}', async () => {
-      callMemoryProxy
-        .mockResolvedValueOnce({ metadata: { tier: 'private' } }) // the existing-tier GET
-        .mockResolvedValueOnce({ id: 'row' }); // the PUT itself
+    it('setMemory on a procedural key is refused with 405 after the tier GET; no PUT is forwarded', async () => {
+      callMemoryProxy.mockResolvedValueOnce({ metadata: { tier: 'private' } }); // the existing-tier GET
 
-      await setMemory({
-        userId: 'u',
-        key: 'procedural:my-skill.md',
-        value: 'new body',
-        token: 'tok',
-      });
+      await expect(
+        setMemory({
+          userId: 'u',
+          key: 'procedural:my-skill.md',
+          value: 'new body',
+          token: 'tok',
+        }),
+      ).rejects.toMatchObject({ name: 'ContentUpdateNotSupportedError', status: 405 });
 
-      expect(callMemoryProxy).toHaveBeenNthCalledWith(2, {
-        method: 'PUT',
-        path: 'procedural/my-skill.md',
-        token: 'tok',
-        body: { content: 'new body' },
-      });
+      expect(callMemoryProxy).toHaveBeenCalledTimes(1);
+      expect(callMemoryProxy).toHaveBeenCalledWith(
+        expect.objectContaining({ method: 'GET', path: 'procedural/my-skill.md' }),
+      );
     });
 
     it('DELETE targets /memory/semantic/{collection}/{document_id}, soft (no ?hard) by default', async () => {
@@ -306,44 +304,38 @@ describe('AuditTraceMemory adapter (M3-WU-D2-2)', () => {
       );
     });
 
-    it('a write to a PRIVATE-tier semantic item (the common case) proceeds to the PUT', async () => {
-      callMemoryProxy
-        .mockResolvedValueOnce({ metadata: { tier: 'private' } })
-        .mockResolvedValueOnce({});
+    it('a write to a PRIVATE-tier semantic item (the common case) is refused with 405 and forwards no PUT', async () => {
+      callMemoryProxy.mockResolvedValueOnce({ metadata: { tier: 'private' } });
 
-      await setMemory({
-        userId: 'u',
-        key: 'semantic:librechat_personalization/timezone',
-        value: 'CET',
-        token: 'tok',
-      });
-
-      expect(callMemoryProxy).toHaveBeenCalledTimes(2);
-      expect(callMemoryProxy).toHaveBeenNthCalledWith(
-        2,
-        expect.objectContaining({
-          method: 'PUT',
-          path: 'semantic/librechat_personalization/timezone',
+      await expect(
+        setMemory({
+          userId: 'u',
+          key: 'semantic:librechat_personalization/timezone',
+          value: 'CET',
+          token: 'tok',
         }),
-      );
+      ).rejects.toMatchObject({ name: 'ContentUpdateNotSupportedError', status: 405 });
+
+      expect(callMemoryProxy).toHaveBeenCalledTimes(1);
+      expect(callMemoryProxy).not.toHaveBeenCalledWith(expect.objectContaining({ method: 'PUT' }));
     });
   });
 
   describe('setMemoryById / deleteMemoryById — the composite key doubles as the opaque id', () => {
-    it('setMemoryById with no explicit key uses `id` as the target', async () => {
-      callMemoryProxy
-        .mockResolvedValueOnce({ metadata: { tier: 'private' } })
-        .mockResolvedValueOnce({});
-      await setMemoryById({
-        userId: 'u',
-        id: 'semantic:librechat_personalization/timezone',
-        value: 'PST',
-        token: 'tok',
-      });
-      expect(callMemoryProxy).toHaveBeenNthCalledWith(
-        2,
+    it('setMemoryById with no explicit key uses `id` as the target and is refused with 405', async () => {
+      callMemoryProxy.mockResolvedValueOnce({ metadata: { tier: 'private' } });
+      await expect(
+        setMemoryById({
+          userId: 'u',
+          id: 'semantic:librechat_personalization/timezone',
+          value: 'PST',
+          token: 'tok',
+        }),
+      ).rejects.toMatchObject({ name: 'ContentUpdateNotSupportedError', status: 405 });
+      expect(callMemoryProxy).toHaveBeenCalledTimes(1);
+      expect(callMemoryProxy).toHaveBeenCalledWith(
         expect.objectContaining({
-          method: 'PUT',
+          method: 'GET',
           path: 'semantic/librechat_personalization/timezone',
         }),
       );
@@ -354,6 +346,217 @@ describe('AuditTraceMemory adapter (M3-WU-D2-2)', () => {
         deleteMemoryById({ userId: 'u', id: 'episodic:ADR-001.md', token: 'tok' }),
       ).rejects.toThrow(ReadOnlyLayerError);
       expect(callMemoryProxy).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('B3 SOUVENIRS-EDIT-OVERWRITE: the console surface never replaces content it has not shown', () => {
+  const fixtures = require('./__fixtures__/fakeBff');
+  const { CASES, SKILL, SKILL_BODY, FACT, CHUNK, CHUNK_BODY } = fixtures;
+  let bff;
+
+  beforeEach(() => {
+    bff = fixtures.createFakeBff(fixtures.seed());
+    callMemoryProxy.mockImplementation(bff.handler);
+  });
+  afterEach(() => {
+    callMemoryProxy.mockReset();
+    // eslint-disable-next-line jest/no-standalone-expect -- S3: no PUT is ever observed, asserted after every test
+    expect(bff.forwarded('PUT')).toEqual([]);
+  });
+
+  describe('RED-1 round trip: list, open Edit, press Save', () => {
+    it.each(CASES)('setMemory keeps the stored content of %s', async (_label, layer, ref, body) => {
+      const memories = await getAllUserMemories({ userId: 'u1', token: 't' });
+      const entry = memories.find((memory) => memory.key === `${layer}:${ref}`);
+      expect(entry).toBeDefined();
+      // MemoryEditDialog prefills with memory.value and submits value.trim()
+      await setMemory({
+        userId: 'u1',
+        key: entry.key,
+        value: entry.value.trim(),
+        token: 't',
+      }).catch(() => undefined);
+      expect(bff.contentOf(layer, ref)).toBe(body);
+    });
+
+    it.each(CASES)(
+      'setMemoryById keeps the stored content of %s',
+      async (_label, layer, ref, body) => {
+        const memories = await getAllUserMemories({ userId: 'u1', token: 't' });
+        const entry = memories.find((memory) => memory.key === `${layer}:${ref}`);
+        await setMemoryById({
+          userId: 'u1',
+          id: entry._id,
+          value: entry.value.trim(),
+          token: 't',
+        }).catch(() => undefined);
+        expect(bff.contentOf(layer, ref)).toBe(body);
+      },
+    );
+  });
+
+  describe('G1 an update is refused explicitly and no PUT is ever forwarded', () => {
+    it.each(CASES)(
+      'setMemory on %s answers 405 ContentUpdateNotSupportedError',
+      async (_label, layer, ref) => {
+        await expect(
+          setMemory({ userId: 'u1', key: `${layer}:${ref}`, value: 'anything', token: 't' }),
+        ).rejects.toMatchObject({ name: 'ContentUpdateNotSupportedError', status: 405 });
+        expect(bff.forwarded('PUT')).toEqual([]);
+      },
+    );
+
+    it('the message names the key, says "not supported" and that nothing was changed', async () => {
+      const error = await setMemory({
+        userId: 'u1',
+        key: `procedural:${SKILL}`,
+        value: 'anything',
+        token: 't',
+      }).catch((caught) => caught);
+      expect(error.message).toContain(`procedural:${SKILL}`);
+      expect(error.message).toMatch(/not supported/i);
+      expect(error.message).toMatch(/nothing was changed/i);
+    });
+
+    it('a key that does not exist yet is refused the same way (no upsert through update)', async () => {
+      await expect(
+        setMemory({ userId: 'u1', key: 'procedural:SKILL-new.md', value: 'anything', token: 't' }),
+      ).rejects.toMatchObject({ name: 'ContentUpdateNotSupportedError', status: 405 });
+      expect(bff.has('procedural', 'SKILL-new.md')).toBe(false);
+      expect(bff.forwarded('PUT')).toEqual([]);
+    });
+  });
+
+  describe('G2 a create never replaces an existing item outside the personalization pool', () => {
+    it.each([
+      ['an existing private skill', 'procedural', SKILL, SKILL_BODY],
+      ['an existing private chunk of an indexed document', 'semantic', CHUNK, CHUNK_BODY],
+    ])(
+      'createMemory over %s answers 409 and keeps the content',
+      async (_label, layer, ref, body) => {
+        await expect(
+          createMemory({ userId: 'u1', key: `${layer}:${ref}`, value: 'one line', token: 't' }),
+        ).rejects.toMatchObject({ name: 'ExistingContentConflictError', status: 409 });
+        expect(bff.contentOf(layer, ref)).toBe(body);
+        expect(bff.forwarded('POST')).toEqual([]);
+      },
+    );
+
+    it('CONTROL a new procedural key is still created', async () => {
+      await createMemory({
+        userId: 'u1',
+        key: 'procedural:SKILL-new.md',
+        value: '# New',
+        token: 't',
+      });
+      expect(bff.contentOf('procedural', 'SKILL-new.md')).toBe('# New');
+    });
+
+    it('CONTROL an existing personalization fact is still upserted by create (D2-2 contract kept)', async () => {
+      await createMemory({ userId: 'u1', key: 'timezone', value: 'Europe/Paris', token: 't' });
+      expect(bff.contentOf('semantic', FACT)).toBe('Europe/Paris');
+    });
+  });
+
+  describe('A1 gate r1 additions: slash ids (B1), existence errors (S1), pool boundary (S2), exact messages', () => {
+    const { SLASH, SLASH_BODY, LOOKALIKES, LOOKALIKE_BODY } = fixtures;
+
+    it('CONTROL the fake mirrors the server route: a stored semantic id that contains "/" answers 404 on the per-item GET', async () => {
+      expect(bff.has('semantic', SLASH)).toBe(true);
+      await expect(bff.handler({ method: 'GET', path: `semantic/${SLASH}` })).rejects.toMatchObject(
+        {
+          status: 404,
+        },
+      );
+    });
+
+    it('RED-5 a create over a semantic id that contains "/" outside the pool keeps the stored content', async () => {
+      await createMemory({
+        userId: 'u1',
+        key: `semantic:${SLASH}`,
+        value: 'one line',
+        token: 't',
+      }).catch(() => undefined);
+      expect(bff.contentOf('semantic', SLASH)).toBe(SLASH_BODY);
+    });
+
+    it.each([
+      ['an existing', SLASH],
+      ['a new', 'decisions/new/id'],
+    ])(
+      'G3 %s slash id outside the pool answers 409 before anything is forwarded',
+      async (_label, ref) => {
+        await expect(
+          createMemory({ userId: 'u1', key: `semantic:${ref}`, value: 'one line', token: 't' }),
+        ).rejects.toMatchObject({ name: 'ExistingContentConflictError', status: 409 });
+        expect(bff.calls).toEqual([]);
+      },
+    );
+
+    it('CONTROL a slash id inside the personalization pool is still upserted', async () => {
+      await createMemory({ userId: 'u1', key: 'timezone/eu', value: 'Europe/Zurich', token: 't' });
+      expect(bff.contentOf('semantic', 'librechat_personalization/timezone/eu')).toBe(
+        'Europe/Zurich',
+      );
+    });
+
+    it.each(LOOKALIKES)(
+      'G2 an existing item in the look-alike collection %s answers 409 (the pool test is exact equality)',
+      async (ref) => {
+        await expect(
+          createMemory({ userId: 'u1', key: `semantic:${ref}`, value: 'one line', token: 't' }),
+        ).rejects.toMatchObject({ name: 'ExistingContentConflictError', status: 409 });
+        expect(bff.contentOf('semantic', ref)).toBe(LOOKALIKE_BODY);
+        expect(bff.forwarded('POST')).toEqual([]);
+      },
+    );
+
+    it.each([
+      ['a new skill', 'procedural:SKILL-new.md', 'procedural/SKILL-new.md'],
+      ['an existing skill', `procedural:${SKILL}`, `procedural/${SKILL}`],
+      ['a new note outside the pool', 'semantic:decisions/new-note', 'semantic/decisions/new-note'],
+    ])(
+      'CONTROL fail closed: when the existence GET of %s answers 503, create rejects with 503 and forwards no POST',
+      async (_label, key, path) => {
+        bff.failGet(path, 503);
+        await expect(
+          createMemory({ userId: 'u1', key, value: 'one line', token: 't' }),
+        ).rejects.toMatchObject({
+          status: 503,
+        });
+        expect(bff.forwarded('POST')).toEqual([]);
+      },
+    );
+
+    it('EXACT the update refusal message', async () => {
+      const key = `procedural:${SKILL}`;
+      const error = await setMemory({ userId: 'u1', key, value: 'x', token: 't' }).catch(
+        (caught) => caught,
+      );
+      expect(error.message).toBe(
+        `Editing '${key}' is not supported in the console yet: the panel shows titles, not content, so saving would replace the content. Nothing was changed.`,
+      );
+    });
+
+    it('EXACT the create-over-existing refusal message', async () => {
+      const key = `procedural:${SKILL}`;
+      const error = await createMemory({ userId: 'u1', key, value: 'x', token: 't' }).catch(
+        (caught) => caught,
+      );
+      expect(error.message).toBe(
+        `'${key}' already exists. Replacing existing content is not supported in the console yet. Nothing was changed.`,
+      );
+    });
+
+    it('EXACT the slash-id refusal message', async () => {
+      const key = `semantic:${SLASH}`;
+      const error = await createMemory({ userId: 'u1', key, value: 'x', token: 't' }).catch(
+        (caught) => caught,
+      );
+      expect(error.message).toBe(
+        `'${key}' cannot be checked for existing content because its id contains '/', so it is treated as existing. Replacing existing content is not supported in the console yet. Nothing was changed.`,
+      );
     });
   });
 });

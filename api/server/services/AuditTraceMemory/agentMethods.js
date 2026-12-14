@@ -21,12 +21,14 @@
  * their tool schema says "The key identifier for this memory", no
  * composite-key syntax is ever exposed to the LLM — matching Mongo's own
  * `setMemory`, which is an upsert keyed by that same plain key. The
- * adapter's `setMemory` requires an ALREADY-composite key (the shape the
- * panel's edit dialog supplies, read back from a prior list); the
+ * adapter's `setMemory` takes an ALREADY-composite key and, since B3, only
+ * refuses (405: the console never replaces content it has not shown); the
  * adapter's `createMemory` is the one that resolves a bare key to the
  * personalization semantic collection (`resolveCreateTarget` in
- * `keyMapping.js`) and is documented upsert-safe — so it is the correct
- * target for an agent-tool plain-key write, not `setMemory`.
+ * `keyMapping.js`), where it still upserts — so it is the correct target
+ * for an agent-tool plain-key write, not `setMemory`. A composite key that
+ * resolves outside the pool onto an existing item is refused (409) by
+ * `createMemory`, so the agent bridge cannot replace an existing skill.
  *
  * **`deleteMemory` reuses `resolveCreateTarget` to reconstruct the SAME
  * composite target** a `setMemory`/`createMemory` call with the identical

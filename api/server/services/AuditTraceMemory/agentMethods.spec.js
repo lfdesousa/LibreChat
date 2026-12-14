@@ -428,3 +428,52 @@ describe('resolveMemoryMethods — the READ-routing alias (M3-WU-D2-3c)', () => 
     expect(result[0]).toEqual(expect.objectContaining({ key: expect.any(String) }));
   });
 });
+
+describe('B3 SOUVENIRS-EDIT-OVERWRITE: the agent set_memory bridge cannot replace an existing skill', () => {
+  const fixtures = require('./__fixtures__/fakeBff');
+  const { SKILL, SKILL_BODY, SLASH, SLASH_BODY } = fixtures;
+  let bff;
+  let methods;
+
+  beforeEach(() => {
+    bff = fixtures.createFakeBff(fixtures.seed());
+    callMemoryProxy.mockImplementation(bff.handler);
+    methods = createSovereignAgentMemoryMethods({ token: 't' });
+  });
+  afterEach(() => {
+    // eslint-disable-next-line jest/no-standalone-expect -- S3: no PUT is ever observed, asserted after every test
+    expect(bff.forwarded('PUT')).toEqual([]);
+  });
+
+  it('RED-2 set_memory with the composite key shown in the memory context keeps the skill content', async () => {
+    const context = await methods.getFormattedMemories({ userId: 'u1' });
+    // the model is shown the composite key and the TITLE as the value
+    expect(context.withKeys).toContain(`["key": "procedural:${SKILL}"]`);
+    expect(context.withKeys).toContain('["value": "PR descriptions"]');
+    await methods
+      .setMemory({ userId: 'u1', key: `procedural:${SKILL}`, value: 'PR descriptions, updated' })
+      .catch(() => undefined);
+    expect(bff.contentOf('procedural', SKILL)).toBe(SKILL_BODY);
+  });
+
+  it('G2 the bridge surfaces the 409 refusal and forwards no POST', async () => {
+    await expect(
+      methods.setMemory({ userId: 'u1', key: `procedural:${SKILL}`, value: 'one line' }),
+    ).rejects.toMatchObject({ name: 'ExistingContentConflictError', status: 409 });
+    expect(bff.forwarded('POST')).toEqual([]);
+  });
+
+  it('RED-6 set_memory with a slash-id composite key outside the pool keeps the stored content', async () => {
+    await methods
+      .setMemory({ userId: 'u1', key: `semantic:${SLASH}`, value: 'one line' })
+      .catch(() => undefined);
+    expect(bff.contentOf('semantic', SLASH)).toBe(SLASH_BODY);
+  });
+
+  it('G3 the bridge surfaces the slash-id 409 and forwards nothing', async () => {
+    await expect(
+      methods.setMemory({ userId: 'u1', key: `semantic:${SLASH}`, value: 'one line' }),
+    ).rejects.toMatchObject({ name: 'ExistingContentConflictError', status: 409 });
+    expect(bff.calls).toEqual([]);
+  });
+});

@@ -49,9 +49,45 @@ class InvalidCompositeKeyError extends SovereignMemoryError {
   }
 }
 
+/** An update was attempted through the console surface. The panel lists titles,
+ *  not content, so saving would replace the stored content with the title:
+ *  refused for every key, nothing is forwarded (405). */
+class ContentUpdateNotSupportedError extends SovereignMemoryError {
+  /** @param {string} key - the key as submitted. */
+  constructor(key) {
+    super(
+      `Editing '${key}' is not supported in the console yet: the panel shows titles, not content, so saving would replace the content. Nothing was changed.`,
+      405,
+    );
+    this.name = 'ContentUpdateNotSupportedError';
+  }
+}
+
+/** A create would replace an existing item outside the personalization pool,
+ *  or the item cannot be proven absent (slash id): refused, nothing is
+ *  forwarded (409). */
+class ExistingContentConflictError extends SovereignMemoryError {
+  /**
+   * @param {string} key - the key as submitted.
+   * @param {{slash?: boolean}} [options] - `slash`: the id contains '/', so the
+   *   server cannot address the item and absence cannot be checked.
+   */
+  constructor(key, { slash = false } = {}) {
+    super(
+      slash
+        ? `'${key}' cannot be checked for existing content because its id contains '/', so it is treated as existing. Replacing existing content is not supported in the console yet. Nothing was changed.`
+        : `'${key}' already exists. Replacing existing content is not supported in the console yet. Nothing was changed.`,
+      409,
+    );
+    this.name = 'ExistingContentConflictError';
+  }
+}
+
 module.exports = {
   SovereignMemoryError,
   MissingAccessTokenError,
   ReadOnlyLayerError,
   InvalidCompositeKeyError,
+  ContentUpdateNotSupportedError,
+  ExistingContentConflictError,
 };
