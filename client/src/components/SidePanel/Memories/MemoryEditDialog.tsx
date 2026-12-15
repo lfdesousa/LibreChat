@@ -60,7 +60,10 @@ export default function MemoryEditDialog({
    *  only defensively — `MemoryCardActions` already withholds the trigger for
    *  a read-only entry — so the dialog still falls back to view-only rather
    *  than let a write reach the mutation and bounce off a 403. */
-  const canEdit = hasUpdateAccess && memory?.readOnly !== true;
+  const canEdit = hasUpdateAccess && memory?.readOnly !== true && memory?.layer == null;
+  /** A sovereign entry (one with a `layer`) is view-only (B3): the panel shows the
+   *  title, not the stored content, so saving would replace the content with the title. */
+  const isSovereignEntry = memory?.layer != null;
 
   const { mutate: updateMemory, isLoading } = useUpdateMemoryMutation({
     onSuccess: () => {
@@ -177,6 +180,11 @@ export default function MemoryEditDialog({
                 <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
                 <span>{apiError}</span>
               </div>
+            )}
+            {isSovereignEntry && (
+              <p className="text-sm text-text-secondary">
+                {localize('com_ui_memory_edit_not_supported')}
+              </p>
             )}
             {/* Memory metadata */}
             {memory && (

@@ -41,8 +41,14 @@ const {
   parseSemanticNativeRef,
   resolveCreateTarget,
   isReadOnly,
+  DEFAULT_SEMANTIC_COLLECTION,
 } = require('./keyMapping');
-const { ReadOnlyLayerError, InvalidCompositeKeyError } = require('./errors');
+const {
+  ReadOnlyLayerError,
+  InvalidCompositeKeyError,
+  ContentUpdateNotSupportedError,
+  ExistingContentConflictError,
+} = require('./errors');
 
 const READABLE_LAYER_PATHS = Object.freeze([
   'episodic',
@@ -149,17 +155,16 @@ async function getUserMemories({ userId, token }) {
 }
 
 /**
- * Fetches the manifest tier for an existing composite-key target so a
- * write to an existing CORPUS-tier item can be rejected even though its
- * layer (semantic/procedural) is nominally writable. Returns `'private'`
- * (the safe assumption for a brand-new key that has never been written)
- * when the item does not exist yet — a 404 here is not a security
- * decision, it just means "nothing to protect yet".
+ * One existence-and-tier GET for a composite-key target. A 404 means the
+ * item does not exist yet (`exists: false`, tier `'private'`, the safe
+ * assumption for a key that has never been written): not a security
+ * decision, just "nothing to protect yet". Any other error is rethrown
+ * unchanged (fail closed: an unreadable item is never treated as absent).
  *
  * @param {{layer: 'semantic'|'procedural', nativeRef: string, token: string}} params
- * @returns {Promise<string>}
+ * @returns {Promise<{exists: boolean, tier: string}>}
  */
-async function fetchExistingTier({ layer, nativeRef, token }) {
+async function fetchExistingItem({ layer, nativeRef, token }) {
   const path =
     layer === 'semantic'
       ? (() => {
@@ -171,18 +176,31 @@ async function fetchExistingTier({ layer, nativeRef, token }) {
         })()
       : `procedural/${nativeRef}`;
   if (path == null) {
-    return 'private';
+    return { exists: false, tier: 'private' };
   }
   try {
     const doc = await callMemoryProxy({ method: 'GET', path, token });
     const metadata = doc && doc.metadata;
-    return (metadata && metadata.tier) || 'private';
+    return { exists: true, tier: (metadata && metadata.tier) || 'private' };
   } catch (error) {
     if (error && error.status === 404) {
-      return 'private';
+      return { exists: false, tier: 'private' };
     }
     throw error;
   }
+}
+
+/**
+ * The manifest tier of an existing composite-key target, so a write to an
+ * existing CORPUS-tier item can be rejected even though its layer
+ * (semantic/procedural) is nominally writable. `'private'` when the item
+ * does not exist.
+ *
+ * @param {{layer: 'semantic'|'procedural', nativeRef: string, token: string}} params
+ * @returns {Promise<string>}
+ */
+async function fetchExistingTier(params) {
+  return (await fetchExistingItem(params)).tier;
 }
 
 /**
@@ -214,47 +232,57 @@ async function assertWritable({ layer, nativeRef, token, checkExistingTier }) {
  * Creates a memory. Default target is the personalization semantic
  * collection; an explicit `procedural:` or `semantic:collection/id`
  * prefix on `key` picks a different writable target. A read-only prefix
- * (`episodic:`/`conversational:`) is NOT honoured as a create target —
+ * (`episodic:`/`conversational:`) is NOT honoured as a create target:
  * `resolveCreateTarget` falls back to the semantic default instead of
  * ever routing a create at a read-only layer.
  *
- * **Read-only enforcement — the SAME `assertWritable` guard `setMemory`/
- * `deleteMemory` use, run BEFORE the POST** (2026-08-30 review fix: a
- * create over an EXISTING read-only/corpus key used to be forwarded
- * unguarded, since `resolveCreateTarget` only ever resolves to a
- * nominally-writable layer — it has no way to know the TARGET key
- * already exists as a corpus-tier item until asked). This is
- * defense-in-depth / fail-fast UX, not the primary control: the
- * orchestrator's own `/memory` write-authorization choke (the certified
- * pre-write check ahead of `_write_layer_private`/`ChromaSemanticService
- * .upsert` in AuditTrace-AI) is what actually MUST hold under a client
- * that skips this guard entirely — belt (here) AND suspenders (there). A
- * server-side 403 that reaches this function anyway (e.g. a TOCTOU race
- * between the guard's GET and this POST) is NEVER swallowed: it is the
- * SAME `SovereignMemoryError` `callMemoryProxy` always throws on a
- * non-2xx status, which `memories.js::respondSovereignError` relays as
- * the identical status — there is no separate "create" error path that
- * could reinterpret it into a 500 or a false 409.
+ * **A create never replaces existing content outside the personalization
+ * pool (B3).** The panel lists titles, not content, so a create over an
+ * existing skill or note would overwrite what the user never saw. In
+ * order:
+ *  1. a semantic target outside the pool whose document id contains `/`
+ *     is refused (409) before anything is forwarded: the server router
+ *     cannot address such an item, so its absence cannot be proven;
+ *  2. one existence-and-tier GET (404 means absent; any other error is
+ *     rethrown unchanged and nothing is forwarded);
+ *  3. a corpus-tier item is refused (403, {@link ReadOnlyLayerError});
+ *  4. an existing item outside the pool is refused (409,
+ *     {@link ExistingContentConflictError}), no POST;
+ *  5. otherwise the POST is forwarded (a new key anywhere; any key in
+ *     the pool, where upsert is kept on purpose: agent `set_memory` and
+ *     personalization facts are plain-key upserts).
+ * The pool test is exact, case-sensitive equality on layer and collection.
  *
- * Sovereign writes are idempotent/upsert by design (ADR-062) — unlike
- * Mongo's strict-create, re-creating the same (writable, private-tier)
- * key overwrites rather than 409ing; this is a deliberate, documented
- * simplification (the underlying `/memory/{procedural,semantic}` POST
- * endpoints are already upsert-shaped and re-implementing
- * duplicate-detection on top would fight, not follow, that contract).
+ * This is defense-in-depth for the console surface; the orchestrator's
+ * own `/memory` write-authorization choke is the primary control. A
+ * server-side 403 that reaches this function anyway (e.g. a TOCTOU race
+ * between the GET and the POST) is never swallowed: it is the same
+ * `SovereignMemoryError` `callMemoryProxy` throws on any non-2xx status.
+ * The window between the GET and the POST is a documented gap (one
+ * user's two simultaneous creates of the same new key).
  *
  * @param {{userId: string, key: string, value: string, tokenCount?: number, agentId?: string, token: string}} params
  * @returns {Promise<{ok: boolean, memory?: Record<string, unknown>}>}
  */
 async function createMemory({ userId, key, value, token }) {
   const target = resolveCreateTarget(key);
+  const inPool = target.layer === 'semantic' && target.collection === DEFAULT_SEMANTIC_COLLECTION;
+  if (target.layer === 'semantic' && !inPool && target.documentId.includes('/')) {
+    throw new ExistingContentConflictError(key, { slash: true });
+  }
+  const nativeRef =
+    target.layer === 'procedural' ? target.filename : `${target.collection}/${target.documentId}`;
+  const existing = await fetchExistingItem({ layer: target.layer, nativeRef, token });
+  if (isReadOnly({ layer: target.layer, tier: existing.tier })) {
+    throw new ReadOnlyLayerError(
+      `'${target.layer}:${nativeRef}' is corpus-tier — read-only in the sovereign console.`,
+    );
+  }
+  if (existing.exists && !inPool) {
+    throw new ExistingContentConflictError(key);
+  }
+
   if (target.layer === 'procedural') {
-    await assertWritable({
-      layer: 'procedural',
-      nativeRef: target.filename,
-      token,
-      checkExistingTier: true,
-    });
     await callMemoryProxy({
       method: 'POST',
       path: 'procedural',
@@ -266,13 +294,6 @@ async function createMemory({ userId, key, value, token }) {
       memory: mapLayerItem('procedural', { key: target.filename, title: target.filename }, userId),
     };
   }
-  const semanticNativeRef = `${target.collection}/${target.documentId}`;
-  await assertWritable({
-    layer: 'semantic',
-    nativeRef: semanticNativeRef,
-    token,
-    checkExistingTier: true,
-  });
   await callMemoryProxy({
     method: 'POST',
     path: 'semantic',
@@ -281,53 +302,29 @@ async function createMemory({ userId, key, value, token }) {
   });
   return {
     ok: true,
-    memory: mapLayerItem('semantic', { key: semanticNativeRef, title: target.documentId }, userId),
+    memory: mapLayerItem('semantic', { key: nativeRef, title: target.documentId }, userId),
   };
 }
 
 /**
- * Updates (or creates, per the underlying PUT's own upsert-on-write
- * semantics) the item at a composite key. Routes by the key's layer;
- * read-only layer/tier ⇒ {@link ReadOnlyLayerError}, never forwarded.
+ * Update is not supported through the console surface (B3): the panel
+ * lists titles, not content, so a save would replace the stored content
+ * with the title. Order: invalid composite key ⇒ 400; read-only layer or
+ * corpus-tier item ⇒ 403 ({@link ReadOnlyLayerError}); then ALWAYS
+ * {@link ContentUpdateNotSupportedError} (405), for an existing and a new
+ * key alike. No PUT is ever forwarded.
  *
  * @param {{userId: string, key: string, value: string, token: string}} params
- * @returns {Promise<{ok: boolean, memory?: Record<string, unknown>}>}
+ * @returns {Promise<never>}
  */
-async function setMemory({ userId, key, value, token }) {
+async function setMemory({ key, token }) {
   const parsed = parseCompositeKey(key);
   if (parsed == null) {
     throw new InvalidCompositeKeyError(`'${key}' is not a valid sovereign-memory key.`);
   }
   const { layer, nativeRef } = parsed;
   await assertWritable({ layer, nativeRef, token, checkExistingTier: true });
-
-  if (layer === 'procedural') {
-    await callMemoryProxy({
-      method: 'PUT',
-      path: `procedural/${nativeRef}`,
-      token,
-      body: { content: value },
-    });
-    return {
-      ok: true,
-      memory: mapLayerItem('procedural', { key: nativeRef, title: nativeRef }, userId),
-    };
-  }
-
-  const ref = parseSemanticNativeRef(nativeRef);
-  if (ref == null) {
-    throw new InvalidCompositeKeyError(`'${key}' is not a valid semantic sovereign-memory key.`);
-  }
-  await callMemoryProxy({
-    method: 'PUT',
-    path: `semantic/${ref.collection}/${ref.documentId}`,
-    token,
-    body: { text: value },
-  });
-  return {
-    ok: true,
-    memory: mapLayerItem('semantic', { key: nativeRef, title: ref.documentId }, userId),
-  };
+  throw new ContentUpdateNotSupportedError(key);
 }
 
 /**
@@ -365,11 +362,10 @@ async function deleteMemory({ key, token }) {
 /**
  * `PATCH /memories/id/:id` support. Our `_id` IS the composite key (see
  * `mapLayerItem`/`mapConversationalItem`) — there is no separate opaque
- * row id to resolve, so this is `setMemory` keyed by `id`, with an
- * explicit `key` (if given) selecting a DIFFERENT target instead of a
- * true in-place rename (the sovereign store is content-addressed by
- * layer + native ref, not by a mutable row id — a documented
- * simplification vs. Mongo's ObjectId-keyed rename).
+ * row id to resolve, so this delegates to `setMemory` keyed by `id`, or by
+ * the explicit `key` when given. Like `setMemory` it is refused
+ * ({@link ContentUpdateNotSupportedError}, 405) once the key passes the
+ * read-only checks, so a rename changes nothing either.
  *
  * @param {{userId: string, id: string, key?: string, value: string, token: string}} params
  */

@@ -77,12 +77,12 @@ describe('MemoryEditDialog', () => {
     expect(screen.getByRole('button', { name: 'com_ui_save' })).toBeInTheDocument();
   });
 
-  it('is fully editable for an editable sovereign entry', () => {
+  it('is view-only for a writable sovereign entry (B3: the panel shows titles, not content)', () => {
     renderDialog(editableMemory);
 
-    expect(screen.getByText('com_ui_edit_memory')).toBeInTheDocument();
-    expect(screen.getByLabelText('com_ui_key')).not.toBeDisabled();
-    expect(screen.getByRole('button', { name: 'com_ui_save' })).toBeInTheDocument();
+    expect(screen.getByText('com_ui_view_memory')).toBeInTheDocument();
+    expect(screen.getByLabelText('com_ui_key')).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'com_ui_save' })).not.toBeInTheDocument();
   });
 
   /**
@@ -102,7 +102,11 @@ describe('MemoryEditDialog', () => {
   });
 
   it('surfaces a 403 from the adapter as an inline error, never a silent success', async () => {
-    renderDialog(editableMemory);
+    renderDialog({
+      key: 'favorite_language',
+      value: 'TypeScript',
+      updated_at: '2026-08-30T00:00:00.000Z',
+    });
 
     const forbidden = Object.assign(new Error('Forbidden'), {
       response: { status: 403, data: { error: 'This layer became read-only.' } },
@@ -128,5 +132,74 @@ describe('MemoryEditDialog', () => {
     act(() => capturedOptions.onSuccess?.());
     expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+});
+
+describe('B3 SOUVENIRS-EDIT-OVERWRITE: a sovereign entry opens view-only', () => {
+  const skill: TUserMemory = {
+    _id: 'procedural:SKILL-pr-descriptions.md',
+    key: 'procedural:SKILL-pr-descriptions.md',
+    value: 'PR descriptions',
+    updated_at: '2026-12-14T00:00:00.000Z',
+    layer: 'procedural',
+    readOnly: false,
+  };
+  const fact: TUserMemory = {
+    _id: 'semantic:librechat_personalization/timezone',
+    key: 'semantic:librechat_personalization/timezone',
+    value: 'timezone',
+    updated_at: '2026-12-14T00:00:00.000Z',
+    layer: 'semantic',
+    readOnly: false,
+  };
+
+  beforeEach(() => {
+    mockUpdateMutate.mockReset();
+  });
+
+  it.each([
+    ['a private skill', skill],
+    ['a personalization fact', fact],
+  ])('RED-4 %s: view-only, says why, offers no Save', (_label, memory) => {
+    renderDialog(memory);
+
+    expect(screen.getByText('com_ui_view_memory')).toBeInTheDocument();
+    expect(screen.getByLabelText('com_ui_value')).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'com_ui_save' })).not.toBeInTheDocument();
+    expect(screen.getByText('com_ui_memory_edit_not_supported')).toBeInTheDocument();
+  });
+
+  it('CONTROL a mongo-shaped entry (no layer) stays editable and Save submits key and trimmed value', () => {
+    renderDialog({
+      key: 'favorite_language',
+      value: 'TypeScript ',
+      updated_at: '2026-12-14T00:00:00.000Z',
+    });
+
+    act(() => {
+      screen.getByRole('button', { name: 'com_ui_save' }).click();
+    });
+    expect(mockUpdateMutate).toHaveBeenCalledTimes(1);
+    expect(mockUpdateMutate.mock.calls[0][0]).toMatchObject({
+      key: 'favorite_language',
+      value: 'TypeScript',
+    });
+  });
+});
+
+describe('B3 ADDENDUM-1: the explanation line has the exact English and French text', () => {
+  it.each([
+    [
+      'en',
+      'Editing is not available here yet. This panel shows the title, not the content, so saving would replace the content with the title.',
+    ],
+    [
+      'fr',
+      "La modification n'est pas encore disponible ici. Ce panneau affiche le titre, pas le contenu : enregistrer remplacerait le contenu par le titre.",
+    ],
+  ])('RED-7 %s translation of com_ui_memory_edit_not_supported', (language, text) => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const messages = require(`~/locales/${language}/translation.json`);
+    expect(messages.com_ui_memory_edit_not_supported).toBe(text);
   });
 });
