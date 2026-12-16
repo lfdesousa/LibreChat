@@ -936,6 +936,7 @@
   "com_ui_attach_warn_endpoint": "Non-Assistant files may be ignored without a compatible tool",
   "com_ui_attached_image": "Attached image",
   "com_ui_attachment": "Attachment",
+  "com_ui_audittrace_web_search_notice": "Search queries leave this environment; your documents stay in Switzerland.",
   "com_ui_auth_apikey_desc": "Send a key or token with each request",
   "com_ui_auth_format_hint": "This usually starts with \"{{0}}\"",
   "com_ui_auth_invalid_url": "Enter a valid URL, including http:// or https://",
@@ -2579,5 +2580,15 @@
   "com_evidence_rows_truncated_unknown": "Only the newest {{shown}} records of this turn are shown; older records exist.",
   "com_evidence_prompt": "Prompt",
   "com_evidence_upstream_host": "Image service host",
-  "com_evidence_output_images": "Generated images"
+  "com_evidence_output_images": "Generated images",
+  "com_evidence_row_kind_web_search": "Web search",
+  "com_evidence_search_query": "Search query",
+  "com_evidence_search_provider": "Search provider",
+  "com_evidence_failure_class": "Failure class",
+  "com_evidence_search_results": "Results returned",
+  "com_evidence_search_pages": "Pages the model read",
+  "com_evidence_search_result_line": "{{rank}}. {{title}} {{url}}",
+  "com_evidence_search_page_read": "{{url}}, {{fetch}}, {{size}}, sha256 {{sha256}}",
+  "com_evidence_search_page_unread": "{{url}}, {{fetch}}",
+  "com_evidence_search_page_not_stored": "The page itself is not stored."
 }

@@ -21,6 +21,9 @@ import ProgressText from './ProgressText';
 import { logger } from '~/utils';
 import store from '~/store';
 
+/** The console's audited web search tool: its tool-call view states where the query goes. */
+const WEB_SEARCH_TOOL_NAME = 'audittrace_web_search';
+
 export default function ToolCall({
   initialProgress = 0.1,
   isLast = false,
@@ -303,6 +306,11 @@ export default function ToolCall({
           isExpanded={showInfo}
         />
       </div>
+      {name === WEB_SEARCH_TOOL_NAME && (
+        <p className="mb-1 text-xs text-text-secondary" data-testid="web-search-notice">
+          {localize('com_ui_audittrace_web_search_notice')}
+        </p>
+      )}
       <div
         style={expandStyle}
         onTransitionEnd={handleTransitionEnd}

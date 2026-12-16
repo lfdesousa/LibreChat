@@ -155,6 +155,14 @@
     "authConfig": []
   },
   {
+    "name": "AuditTrace Web Search",
+    "pluginKey": "audittrace_web_search",
+    "description": "Search the public web through the audited AuditTrace search service. Uses your own sign-in; no provider key is configured here. Search queries leave this environment; your documents stay in Switzerland.",
+    "icon": "assets/allaboutdata.svg",
+    "agentsOnly": true,
+    "authConfig": []
+  },
+  {
     "name": "Flux",
     "pluginKey": "flux",
     "description": "Generate images using text with the Flux API.",
