@@ -44,6 +44,30 @@ export type TEvidenceOutputMedia = {
   upstream_host?: string;
 };
 
+export type TEvidenceWebSearchResult = {
+  rank?: number;
+  title?: string;
+  url?: string;
+  snippet?: string;
+};
+
+export type TEvidenceWebSearchPage = {
+  rank?: number;
+  url?: string;
+  final_url?: string | null;
+  status?: number | null;
+  bytes?: number;
+  sha256?: string | null;
+  fetch?: string;
+};
+
+/** The recorded search of a `web_search` row. Everything in it came from the public internet. */
+export type TEvidenceWebSearch = {
+  provider?: string;
+  results?: TEvidenceWebSearchResult[];
+  pages?: TEvidenceWebSearchPage[];
+};
+
 export type TEvidenceInteraction = {
   id?: number;
   trace_id?: string;
@@ -58,6 +82,7 @@ export type TEvidenceInteraction = {
   question?: string | null;
   input_media?: { count?: number; items?: TEvidenceInputMediaItem[] } | null;
   output_media?: TEvidenceOutputMedia | null;
+  web_search?: TEvidenceWebSearch | null;
 };
 
 /** One audit row of the turn: the same two objects the top level carries for the newest row. */
