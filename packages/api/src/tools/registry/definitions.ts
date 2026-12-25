@@ -5,6 +5,10 @@ import {
   buildAuditTraceImageDescription,
   resolveImageMaxPromptChars,
 } from './auditTraceImage';
+import {
+  buildAuditTraceWebSearchSchema,
+  buildAuditTraceWebSearchDescription,
+} from './auditTraceWebSearch';
 import { AskUserQuestionToolDefinition } from '~/agents/hitl/askUserQuestionTool';
 import { geminiToolkit } from '~/tools/toolkits/gemini';
 import { oaiToolkit } from '~/tools/toolkits/oai';
@@ -359,6 +363,12 @@ export const toolDefinitions: Record<string, ToolRegistryDefinition> = {
     get schema() {
       return buildAuditTraceImageSchema(resolveImageMaxPromptChars());
     },
+    toolType: 'builtin',
+  },
+  audittrace_web_search: {
+    name: 'audittrace_web_search',
+    description: buildAuditTraceWebSearchDescription(),
+    schema: buildAuditTraceWebSearchSchema(),
     toolType: 'builtin',
   },
   flux: {

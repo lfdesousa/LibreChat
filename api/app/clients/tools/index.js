@@ -4,6 +4,7 @@ const manifest = require('./manifest');
 const DALLE3 = require('./structured/DALLE3');
 const FluxAPI = require('./structured/FluxAPI');
 const AuditTraceImage = require('./structured/AuditTraceImage');
+const AuditTraceWebSearch = require('./structured/AuditTraceWebSearch');
 const OpenWeather = require('./structured/OpenWeather');
 const StructuredWolfram = require('./structured/Wolfram');
 const StructuredACS = require('./structured/AzureAISearch');
@@ -20,6 +21,7 @@ module.exports = {
   DALLE3,
   FluxAPI,
   AuditTraceImage,
+  AuditTraceWebSearch,
   OpenWeather,
   StructuredSD,
   StructuredACS,

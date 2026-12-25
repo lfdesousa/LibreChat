@@ -1,8 +1,10 @@
 import type { TEvidenceRow, TEvidenceV1 } from '~/data-provider/Evidence';
 import { integrityLabelKey } from './evidenceModel';
+import WebSearchRecord from './WebSearchRecord';
 import { useLocalize } from '~/hooks';
 
 const IMAGE_EVENT_CLASS = 'image_gen';
+const WEB_SEARCH_EVENT_CLASS = 'web_search';
 
 const present = (value: unknown): value is string | number =>
   value !== undefined && value !== null && value !== '';
@@ -16,6 +18,16 @@ function Field({ label, value }: { label: string; value: string | number }) {
   );
 }
 
+const rowKindKey = (eventClass: string | null | undefined) => {
+  if (eventClass === IMAGE_EVENT_CLASS) {
+    return 'com_evidence_row_kind_image' as const;
+  }
+  if (eventClass === WEB_SEARCH_EVENT_CLASS) {
+    return 'com_evidence_row_kind_web_search' as const;
+  }
+  return 'com_evidence_row_kind_chat' as const;
+};
+
 /**
  * One audit row of the turn. Image records are lines drawn from a fixed set of fields (mime, size,
  * sha256): the contract carries no bytes and nothing else the payload might hold reaches the DOM.
@@ -24,6 +36,7 @@ function RowItem({ row, index, total }: { row: TEvidenceRow; index: number; tota
   const localize = useLocalize();
   const interaction = row.interaction ?? {};
   const isImage = interaction.event_class === IMAGE_EVENT_CLASS;
+  const isWebSearch = interaction.event_class === WEB_SEARCH_EVENT_CLASS;
   const images = Array.isArray(interaction.output_media?.images)
     ? interaction.output_media.images
     : [];
@@ -37,7 +50,7 @@ function RowItem({ row, index, total }: { row: TEvidenceRow; index: number; tota
       <p className="text-sm font-medium text-text-primary">
         {localize('com_evidence_row_heading', { position: index + 1, total })}
         {' · '}
-        {localize(isImage ? 'com_evidence_row_kind_image' : 'com_evidence_row_kind_chat')}
+        {localize(rowKindKey(interaction.event_class))}
       </p>
       <dl>
         {present(interaction.id) && (
@@ -51,6 +64,18 @@ function RowItem({ row, index, total }: { row: TEvidenceRow; index: number; tota
         )}
         {isImage && present(interaction.question) && (
           <Field label={localize('com_evidence_prompt')} value={interaction.question} />
+        )}
+        {isWebSearch && present(interaction.question) && (
+          <Field label={localize('com_evidence_search_query')} value={interaction.question} />
+        )}
+        {isWebSearch && present(interaction.web_search?.provider) && (
+          <Field
+            label={localize('com_evidence_search_provider')}
+            value={interaction.web_search.provider}
+          />
+        )}
+        {isWebSearch && present(interaction.failure_class) && (
+          <Field label={localize('com_evidence_failure_class')} value={interaction.failure_class} />
         )}
         {isImage && present(host) && (
           <Field label={localize('com_evidence_upstream_host')} value={host} />
@@ -80,6 +105,7 @@ function RowItem({ row, index, total }: { row: TEvidenceRow; index: number; tota
           </ul>
         </div>
       )}
+      {isWebSearch && <WebSearchRecord interaction={interaction} index={index} />}
       <p className="pt-1 text-sm font-medium text-text-primary">
         {localize(integrityLabelKey(row.integrity?.recomputed))}
       </p>

@@ -735,6 +735,7 @@
   "com_ui_attach_remove": "Supprimer le fichier",
   "com_ui_attach_warn_endpoint": "Les fichiers non compatibles avec l'outil peuvent être ignorés",
   "com_ui_attachment": "Pièce jointe",
+  "com_ui_audittrace_web_search_notice": "Les recherches quittent cet environnement ; vos documents restent en Suisse.",
   "com_ui_auth_type": "Type d'auth",
   "com_ui_auth_url": "Adresse URL d'authentification",
   "com_ui_authenticate": "Authentifier",
@@ -1551,5 +1552,15 @@
   "com_evidence_rows_truncated_unknown": "Seuls les {{shown}} enregistrements les plus récents de ce tour sont affichés ; des enregistrements plus anciens existent.",
   "com_evidence_prompt": "Invite",
   "com_evidence_upstream_host": "Hôte du service d'image",
-  "com_evidence_output_images": "Images générées"
+  "com_evidence_output_images": "Images générées",
+  "com_evidence_row_kind_web_search": "Recherche web",
+  "com_evidence_search_query": "Requête de recherche",
+  "com_evidence_search_provider": "Moteur de recherche",
+  "com_evidence_failure_class": "Classe d'échec",
+  "com_evidence_search_results": "Résultats retournés",
+  "com_evidence_search_pages": "Pages lues par le modèle",
+  "com_evidence_search_result_line": "{{rank}}. {{title}} {{url}}",
+  "com_evidence_search_page_read": "{{url}}, {{fetch}}, {{size}}, sha256 {{sha256}}",
+  "com_evidence_search_page_unread": "{{url}}, {{fetch}}",
+  "com_evidence_search_page_not_stored": "La page elle-même n'est pas conservée."
 }

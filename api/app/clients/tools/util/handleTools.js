@@ -40,6 +40,7 @@ const {
   DALLE3,
   FluxAPI,
   AuditTraceImage,
+  AuditTraceWebSearch,
   OpenWeather,
   StructuredSD,
   StructuredACS,
@@ -209,6 +210,7 @@ const loadTools = async ({
   const toolConstructors = {
     flux: FluxAPI,
     audittrace_image: AuditTraceImage,
+    audittrace_web_search: AuditTraceWebSearch,
     calculator: Calculator,
     google: GoogleSearchAPI,
     open_weather: OpenWeather,
@@ -287,9 +289,13 @@ const loadTools = async ({
     uploadImageBuffer: options.uploadImageBuffer,
   };
 
+  /** The search tool needs the agent flag and the request (user token, ids), nothing image-shaped. */
+  const auditTraceWebSearchOptions = { isAgent: !!agent, req: options.req };
+
   const toolOptions = {
     flux: imageGenOptions,
     audittrace_image: imageGenOptions,
+    audittrace_web_search: auditTraceWebSearchOptions,
     dalle: imageGenOptions,
     'stable-diffusion': imageGenOptions,
     gemini_image_gen: imageGenOptions,

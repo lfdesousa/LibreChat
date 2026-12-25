@@ -181,6 +181,16 @@ export async function loadWebSearchAuth({
   }) => Promise<Record<string, string>>;
   throwError?: boolean;
 }): Promise<WebSearchAuthResult> {
+  /**
+   * B6 (AC-16): under the sovereign backend every web search goes through the audited BFF
+   * (`audittrace_web_search`). The upstream direct search never authenticates here, whatever
+   * the environment or the user saved: this is the one choke point of both call sites
+   * (agent tool loading and the tool settings controller). The mongo backend is untouched.
+   */
+  if (process.env.AUDITTRACE_MEMORY_BACKEND === 'sovereign') {
+    return { authenticated: false, authTypes: [], authResult: {} };
+  }
+
   let authenticated = true;
   const authResult: Partial<TWebSearchConfig> = {};
 
