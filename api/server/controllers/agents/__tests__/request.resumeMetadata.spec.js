@@ -3391,6 +3391,88 @@ describe('ResumableAgentController resume metadata', () => {
       );
     });
 
+    describe('a sovereign session failure ends the turn', () => {
+      const requestContext = require('~/server/services/AuditTraceConversations/requestContext');
+      const {
+        SovereignSessionError,
+      } = require('~/server/services/AuditTraceAuth/SovereignSessionError');
+      const sessionError = () =>
+        new SovereignSessionError({
+          code: 'sovereign_session_expired',
+          status: 401,
+          detail: 'express_session_gone',
+        });
+
+      /** Runs the turn with a dead token source; records what each save was given by it. */
+      const runTurn = async (initializeClient) => {
+        const dead = sessionError();
+        const source = { current: () => Promise.reject(dead), lastUnexpired: () => 'last-good' };
+        const given = [];
+        mockSaveMessage.mockImplementation(async () => {
+          given.push(await requestContext.getRequestAccessToken().catch((error) => error.code));
+          return {};
+        });
+        await requestContext.runWithRequestAccessToken({ source }, async () => {
+          await AgentController(
+            createFailedRequest(),
+            createResumableResponse(),
+            jest.fn(),
+            initializeClient,
+            null,
+          );
+          await flushBackgroundGeneration();
+        });
+        return given;
+      };
+      const optionsOfCompleteJob = () => mockGenerationJobManager.completeJob.mock.calls[0]?.[3];
+
+      it.each([
+        [
+          'generation',
+          (error) =>
+            jest.fn().mockResolvedValue({
+              client: { options: {}, sendMessage: jest.fn().mockRejectedValue(error) },
+            }),
+        ],
+        ['initialization', (error) => jest.fn().mockRejectedValue(error)],
+      ])(
+        'failure in %s: the save runs as a terminal save and the typed code is passed on',
+        async (_site, clientFor) => {
+          const given = await runTurn(clientFor(sessionError()));
+
+          expect(given.length).toBeGreaterThan(0);
+          expect(given).toEqual(given.map(() => 'last-good'));
+          expect(optionsOfCompleteJob().sessionFailureCode).toBe('sovereign_session_expired');
+        },
+      );
+
+      it.each([
+        [
+          'generation',
+          () =>
+            jest.fn().mockResolvedValue({
+              client: {
+                options: {},
+                sendMessage: jest.fn().mockRejectedValue(new Error('sovereign_session_expired')),
+              },
+            }),
+        ],
+        [
+          'initialization',
+          () => jest.fn().mockRejectedValue(new Error('sovereign_session_expired')),
+        ],
+      ])(
+        'another failure in %s passes no code, whatever its text says',
+        async (_site, clientFor) => {
+          await runTurn(clientFor());
+
+          expect(optionsOfCompleteJob()).toEqual({
+            beforeErrorPublication: expect.any(Function),
+          });
+        },
+      );
+    });
+
     it('uses the live user identity after generation starts', async () => {
       const serverUserMessage = {
         messageId: 'server-user',

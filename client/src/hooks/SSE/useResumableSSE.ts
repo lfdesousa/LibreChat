@@ -78,8 +78,10 @@ import {
 } from '~/data-provider';
 import useEventHandlers, { buildCreatedInitialResponse } from './useEventHandlers';
 import useSteerConvert from '~/hooks/Chat/useSteerConvert';
+import { sessionFailureKey } from './sessionFailureText';
 import { useAuthContext } from '~/hooks/AuthContext';
 import useUsageHandler from './useUsageHandler';
+import useLocalize from '~/hooks/useLocalize';
 import store from '~/store';
 
 type ChatHelpers = Pick<
@@ -1167,6 +1169,8 @@ export default function useResumableSSE(
     },
     [setDrainAfterAbort],
   );
+
+  const localize = useLocalize();
 
   const {
     stepHandler: rawStepHandler,
@@ -2480,6 +2484,7 @@ export default function useResumableSSE(
       }
 
       const reconcileGenerationLifecycle = async (event: {
+        sessionFailureCode?: string;
         reconcileReason?: string;
         terminalStatus?: 'complete' | 'error' | 'aborted';
         generationCreatedAt?: number;
@@ -2528,6 +2533,8 @@ export default function useResumableSSE(
           return;
         }
 
+        /** The server ended this generation for a session reason: terminal, whatever a status read says. */
+        const failureKey = sessionFailureKey(event.sessionFailureCode);
         reconnectAttemptRef.current = Math.max(reconnectAttemptRef.current, 1);
         closeStream();
         clearStepMaps();
@@ -2605,7 +2612,7 @@ export default function useResumableSSE(
             error,
           });
         }
-        if (status != null && !supportsGenerationProtocolV2(status)) {
+        if (failureKey == null && status != null && !supportsGenerationProtocolV2(status)) {
           /** A v2 control frame cannot be reconciled with a legacy status
            * snapshot (for example during a rolling deploy). Preserve the
            * attachment and retry the exact fenced generation. */
@@ -2637,6 +2644,7 @@ export default function useResumableSSE(
           }
         }
         if (
+          failureKey == null &&
           status?.active === true &&
           (generationCreatedAt == null || status.createdAt === generationCreatedAt)
         ) {
@@ -2686,6 +2694,23 @@ export default function useResumableSSE(
         }
 
         resetLive({ ...currentSubmission, userMessage });
+        if (
+          failureKey != null &&
+          !persistedMessages?.some(
+            (message) =>
+              message.error === true &&
+              message.isCreatedByUser !== true &&
+              message.parentMessageId === userMessage.messageId,
+          )
+        ) {
+          /** The save of the failed turn did not land: show the session message with its code here. */
+          errorHandler({
+            data: {
+              text: `${localize(failureKey)} (${event.sessionFailureCode})`,
+            } as unknown as Parameters<typeof errorHandler>[0]['data'],
+            submission: { ...currentSubmission, userMessage } as EventSubmission,
+          });
+        }
         removeActiveJob(currentStreamId);
         clearAttachedGenerationCreatedAt();
         clearComposerDrafts(runIndex, reconciliationConvoId, {
@@ -3528,6 +3553,7 @@ export default function useResumableSSE(
       clearStepMaps,
       messageHandler,
       errorHandler,
+      localize,
       flushPendingDeltas,
       setIsSubmitting,
       getMessages,

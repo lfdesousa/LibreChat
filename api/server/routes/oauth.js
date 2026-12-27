@@ -14,6 +14,7 @@ const {
 const { checkBan, checkDomainAllowed, loginLimiter, logHeaders } = require('~/server/middleware');
 const { createOAuthHandler, storeOpenIDLogin } = require('~/server/controllers/auth/oauth');
 const { createOAuthLimiter } = require('~/server/services/AuditTraceAuth/oauthLimiter');
+const { beginForRequest } = require('~/server/services/AuditTraceAuth/sessionSuccession');
 const { createSilentStart } = require('~/server/services/AuditTraceAuth/silentStart');
 const {
   createSilentCallback,
@@ -50,6 +51,7 @@ const authenticateOpenIDCallback = createOpenIDCallbackAuthenticator({
   passport,
   logger,
   ...authFailureRedirectOptions,
+  beginSessionReplacement: beginForRequest,
 });
 
 router.get('/error', (req, res) => {

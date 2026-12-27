@@ -317,6 +317,7 @@ function classifyLostAbortRace(
 
 function buildTerminalPersistenceReconcile(
   job: Pick<SerializableJobData, 'createdAt' | 'conversationId' | 'status'>,
+  sessionFailureCode?: string,
 ): t.FinalEvent {
   const aborted = job.status === 'aborted';
   return {
@@ -330,6 +331,7 @@ function buildTerminalPersistenceReconcile(
     terminalStatus: aborted ? 'aborted' : 'error',
     generationCreatedAt: job.createdAt,
     conversation: { conversationId: job.conversationId },
+    ...(sessionFailureCode != null && { sessionFailureCode }),
   };
 }
 
@@ -554,6 +556,8 @@ export interface TerminalJobClaim {
   /** The winner must durably publish either its normal FINAL or a
    * reconciliation payload before cleanup may remove the job. */
   readonly persistencePending?: true;
+  /** Set for a sovereign session failure; goes into the reconciliation payload. */
+  readonly sessionFailureCode?: string;
   /** Exact queued + claimed steers atomically parked by the winning CAS. */
   readonly drainedSteers: readonly SteerQueueItem[];
 }
@@ -3368,7 +3372,11 @@ class GenerationJobManagerClass {
     status: TerminalJobClaim['status'],
     error?: string,
     expectedCreatedAt?: number,
-    options: { persistencePending?: boolean; failedPauseActionId?: string } = {},
+    options: {
+      persistencePending?: boolean;
+      failedPauseActionId?: string;
+      sessionFailureCode?: string;
+    } = {},
   ): Promise<TerminalJobClaim | null> {
     if (
       options.failedPauseActionId != null &&
@@ -3473,6 +3481,9 @@ class GenerationJobManagerClass {
       status,
       ...(terminalError != null && { error: terminalError }),
       ...(options.persistencePending === true && { persistencePending: true as const }),
+      ...(options.sessionFailureCode != null && {
+        sessionFailureCode: options.sessionFailureCode,
+      }),
       drainedSteers: Object.freeze([...drainedSteers]),
     });
     this.terminalClaimRuntimes.set(claim, runtime ?? null);
@@ -3521,11 +3532,10 @@ class GenerationJobManagerClass {
       this.runtimeState.get(streamId) === claimedRuntime
         ? claimedRuntime
         : undefined;
-    const reconcileEvent = buildTerminalPersistenceReconcile({
-      createdAt,
-      conversationId: claim.conversationId,
-      status: claim.status,
-    });
+    const reconcileEvent = buildTerminalPersistenceReconcile(
+      { createdAt, conversationId: claim.conversationId, status: claim.status },
+      claim.sessionFailureCode,
+    );
     const desiredEvent = finalEvent ?? reconcileEvent;
     let publicationEvent: t.ServerSentEvent | null = null;
     let durable = false;
@@ -3766,7 +3776,11 @@ class GenerationJobManagerClass {
     streamId: string,
     error?: string,
     expectedCreatedAt?: number,
-    options: { beforeErrorPublication?: () => Promise<void> } = {},
+    options: {
+      beforeErrorPublication?: () => Promise<void>;
+      /** The typed code of a sovereign session failure; reaches the reconcile event, never parsed from text. */
+      sessionFailureCode?: string;
+    } = {},
   ): Promise<boolean> {
     const beforeErrorPublication = error ? options.beforeErrorPublication : undefined;
     const claim = await this.claimTerminalJob(
@@ -3774,7 +3788,9 @@ class GenerationJobManagerClass {
       error ? 'error' : 'complete',
       error,
       expectedCreatedAt,
-      beforeErrorPublication ? { persistencePending: true } : undefined,
+      beforeErrorPublication
+        ? { persistencePending: true, sessionFailureCode: options.sessionFailureCode }
+        : undefined,
     );
     if (!claim) {
       return false;
@@ -3788,11 +3804,14 @@ class GenerationJobManagerClass {
           streamId,
           claim.createdAt,
           JSON.stringify(
-            buildTerminalPersistenceReconcile({
-              createdAt: claim.createdAt,
-              conversationId: claim.conversationId,
-              status: claim.status,
-            }),
+            buildTerminalPersistenceReconcile(
+              {
+                createdAt: claim.createdAt,
+                conversationId: claim.conversationId,
+                status: claim.status,
+              },
+              claim.sessionFailureCode,
+            ),
           ),
         );
       } catch (persistenceError) {

@@ -41,6 +41,7 @@
 
 const { AsyncLocalStorage } = require('async_hooks');
 const { getTokenSource } = require('../AuditTraceAuth/tokenSource');
+const { isSovereignSessionFailure } = require('../AuditTraceAuth/sessionFailureMessages');
 
 /**
  * @typedef {{current: () => Promise<string|undefined>}} AccessTokenSource
@@ -93,7 +94,38 @@ function getRequestTokenSource() {
  *   when the refresh token or the SSO session reached a hard limit.
  */
 async function getRequestAccessToken() {
-  return getRequestTokenSource()?.current();
+  const source = getRequestTokenSource();
+  if (!source) {
+    return undefined;
+  }
+  try {
+    return await source.current();
+  } catch (error) {
+    const last =
+      terminalSaveStorage.getStore() === true && isSovereignSessionFailure(error)
+        ? source.lastUnexpired?.()
+        : undefined;
+    if (last) {
+      return last;
+    }
+    throw error;
+  }
+}
+
+/** @type {AsyncLocalStorage<boolean>} */
+const terminalSaveStorage = new AsyncLocalStorage();
+
+/**
+ * Runs the save of a FAILED turn: inside `fn`, when the token source has failed, the last access token this
+ * request was given is served while its own `exp` is ahead. The two `saveErrorTurn` calls of the agent
+ * controller use it and nothing else may (pinned by a test): outside it the dead source keeps refusing.
+ *
+ * @template T
+ * @param {() => T} fn
+ * @returns {T}
+ */
+function runTerminalSave(fn) {
+  return terminalSaveStorage.run(true, fn);
 }
 
 /** @returns {string|undefined} the current request's subject, best-effort
@@ -124,6 +156,7 @@ function restoreRequestAccessTokenContext(req, _res, next) {
 module.exports = {
   runWithRequestAccessToken,
   getRequestAccessToken,
+  runTerminalSave,
   getRequestTokenSource,
   getRequestSub,
   restoreRequestAccessTokenContext,

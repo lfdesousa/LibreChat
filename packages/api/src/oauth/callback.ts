@@ -19,6 +19,13 @@ export type OpenIDCallbackRequest = OAuthFailureRequest & {
   session?: OAuthFailureRequest['session'] & {
     regenerate?: (callback: (err?: unknown) => void) => void;
   };
+  sessionReplacement?: SessionReplacement;
+};
+
+/** A pending "this session id is being replaced" record; the handler that stores the tokens settles it. */
+export type SessionReplacement = {
+  ready: (next: string, owner: unknown) => void;
+  abandon: () => void;
 };
 
 type OpenIDCallback = (err: unknown, user: unknown, info: unknown) => void;
@@ -63,6 +70,8 @@ export type LogOpenIDCallbackFailureOptions = {
 export type OpenIDCallbackAuthenticatorOptions = AuthFailureRedirectOptions & {
   logger: OAuthCallbackLogger;
   passport: PassportLike;
+  /** Called BEFORE the session id is replaced, so that a turn still running on it can follow. */
+  beginSessionReplacement?: (req: OpenIDCallbackRequest) => SessionReplacement;
 };
 
 export function redirectToAuthFailure(
@@ -113,6 +122,7 @@ export function createOpenIDCallbackAuthenticator({
   logger,
   clientDomain,
   authFailedError,
+  beginSessionReplacement,
 }: OpenIDCallbackAuthenticatorOptions): (
   req: OpenIDCallbackRequest,
   res: Response,
@@ -155,9 +165,14 @@ export function createOpenIDCallbackAuthenticator({
             return next();
           }
           /** The tokens the next handler stores land in the NEW session. */
+          const replacement = beginSessionReplacement?.(req);
           return regenerateSession(req).then(
-            () => next(),
+            () => {
+              req.sessionReplacement = replacement;
+              return next();
+            },
             (regenerateErr: unknown) => {
+              replacement?.abandon();
               logOpenIDCallbackFailure({ logger, req, err: regenerateErr, info, level: 'error' });
               return next(regenerateErr);
             },

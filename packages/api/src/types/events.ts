@@ -46,6 +46,8 @@ export type FinalEvent = {
   reconcile?: boolean;
   reconcileReason?: 'terminal_payload_missing' | 'generation_replaced' | 'abort_persistence_failed';
   terminalStatus?: 'complete' | 'error' | 'aborted';
+  /** Set on a reconcile event when the generation failed for one of the four sovereign session codes. */
+  sessionFailureCode?: string;
   generationCreatedAt?: number;
   requestMessage?: FinalMessageFields | null;
   responseMessage?: FinalMessageFields | null;

@@ -50,6 +50,7 @@ const {
   isSovereignSessionFailure,
   messageForSovereignFailure,
 } = require('~/server/services/AuditTraceAuth');
+const { runTerminalSave } = require('~/server/services/AuditTraceConversations/requestContext');
 const {
   getMCPRequestContext,
   cleanupMCPRequestContextForReq,
@@ -2847,6 +2848,8 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
           // abortJob already handled emitDone and completeJob
         } else {
           logger.error(`[ResumableAgentController] Generation error for ${streamId}:`, error);
+          /** The typed code, for the reconcile event; never read back from the text. */
+          const sessionFailureCode = isSovereignSessionFailure(error) ? error.code : undefined;
           const generationError = isSovereignSessionFailure(error)
             ? `${messageForSovereignFailure(error.code).text} (${error.code})`
             : error.message || 'Generation failed';
@@ -2855,16 +2858,19 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
             // steers, then publishes. A competing abort/pause emits nothing.
             ownsScheduledFailure =
               (await GenerationJobManager.completeJob(streamId, generationError, jobCreatedAt, {
+                ...(sessionFailureCode != null && { sessionFailureCode }),
                 beforeErrorPublication: () =>
-                  saveErrorTurn(req, {
-                    conversationId,
-                    endpointOption,
-                    isNewConvo,
-                    errorText: generationError,
-                    liveUserMessage: userMessage,
-                    liveResponseMessageId,
-                    sender: client?.sender,
-                  }),
+                  runTerminalSave(() =>
+                    saveErrorTurn(req, {
+                      conversationId,
+                      endpointOption,
+                      isNewConvo,
+                      errorText: generationError,
+                      liveUserMessage: userMessage,
+                      liveResponseMessageId,
+                      sender: client?.sender,
+                    }),
+                  ),
               })) === true;
             /** A true completion means this owner won the terminal CAS and
              * the beforeErrorPublication barrier above finished. Only that
@@ -3054,13 +3060,16 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
         : error.message || 'Failed to start generation';
       const completionPromise = streamStarted
         ? GenerationJobManager.completeJob(streamId, initializationError, jobCreatedAt, {
+            ...(isSovereignSessionFailure(error) && { sessionFailureCode: error.code }),
             beforeErrorPublication: () =>
-              saveErrorTurn(req, {
-                conversationId,
-                endpointOption,
-                isNewConvo,
-                errorText: initializationError,
-              }),
+              runTerminalSave(() =>
+                saveErrorTurn(req, {
+                  conversationId,
+                  endpointOption,
+                  isNewConvo,
+                  errorText: initializationError,
+                }),
+              ),
           })
         : GenerationJobManager.completeJob(streamId, initializationError, jobCreatedAt);
       initializationFinalized =

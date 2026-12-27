@@ -1,6 +1,6 @@
 const { logger } = require('@librechat/data-schemas');
 const { sendSilentOutcome } = require('./silentOutcome');
-const { regenerateSession } = require('./settle');
+const { replaceSession } = require('./settle');
 const { classifySilentCallback, getSilentBoundUserId } = require('./silentState');
 
 /** The IdP answers of the interaction family: the SSO session cannot serve this request without a page. */
@@ -150,10 +150,11 @@ function createSilentCallback({
        */
       await storeLogin(req, res);
       const carried = req.session?.openidTokens;
-      await regenerateSession(req);
-      if (carried !== undefined) {
-        req.session.openidTokens = carried;
-      }
+      await replaceSession(req, (fresh) => {
+        if (carried !== undefined) {
+          fresh.openidTokens = carried;
+        }
+      });
       return sendSilentOutcome(res, 'ok');
     } catch (error) {
       /** The error goes to the logging system (message and stack), never to disk; the outcome line carries the class only. */

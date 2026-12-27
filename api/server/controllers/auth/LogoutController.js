@@ -2,6 +2,7 @@ const cookies = require('cookie');
 const { isEnabled, clearCloudFrontCookies } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
 const { logoutUser } = require('~/server/services/AuthService');
+const { shortId } = require('~/server/services/AuditTraceAuth/sessionSuccession');
 const { getOpenIdConfig } = require('~/strategies');
 
 /** Parses and validates OPENID_MAX_LOGOUT_URL_LENGTH, returning defaultValue on invalid input */
@@ -22,6 +23,10 @@ function parseMaxLogoutUrlLength(defaultValue = 2000) {
 }
 
 const logoutController = async (req, res) => {
+  /** One line per sign-out: a turn that then finds its session gone can be told from the other causes. */
+  if (req.sessionID) {
+    logger.warn('[sovereign-session] sign-out', { sid: shortId(req.sessionID) });
+  }
   const parsedCookies = req.headers.cookie ? cookies.parse(req.headers.cookie) : {};
   const isOpenIdUser = req.user?.openidId != null && req.user?.provider === 'openid';
 

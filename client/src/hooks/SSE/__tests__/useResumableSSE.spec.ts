@@ -271,6 +271,7 @@ jest.mock('librechat-data-provider', () => {
   };
 });
 
+import i18n from 'i18next';
 import useResumableSSE from '~/hooks/SSE/useResumableSSE';
 
 const CONV_ID = 'conv-abc-123';
@@ -2207,6 +2208,107 @@ describe('useResumableSSE', () => {
     expect(mockSetSubmission).toHaveBeenCalledWith(null);
     expect(mockUpdateGenerationEpoch).toHaveBeenCalledWith(CONV_ID, null, 1000);
     unmount();
+  });
+
+  describe('a reconcile event that names a session failure', () => {
+    const emitReconcile = async (
+      status: Record<string, unknown>,
+      extra: Record<string, unknown>,
+      persisted: TMessage[] = [],
+    ) => {
+      (request.post as jest.Mock).mockResolvedValue({
+        streamId: CONV_ID,
+        status: 'started',
+        generationCreatedAt: 1000,
+        generationProtocolVersion: 2,
+      });
+      mockGetQueryData.mockReturnValue(persisted);
+      mockFetchQuery.mockResolvedValue(persisted);
+      mockFetchStreamStatus.mockResolvedValue(status);
+      const submission = buildSubmission();
+      const chatHelpers = buildChatHelpers();
+      const view = renderHook(() => useResumableSSE(submission, chatHelpers));
+      await flushMicrotasks();
+      await act(async () => {
+        getLastSSE()._emit('message', {
+          data: JSON.stringify({
+            final: true,
+            reconcile: true,
+            reconcileReason: 'terminal_payload_missing',
+            terminalStatus: 'error',
+            generationCreatedAt: 1000,
+            generationProtocolVersion: 2,
+            conversation: { conversationId: CONV_ID },
+            ...extra,
+          }),
+        });
+        await Promise.resolve();
+      });
+      await flushMicrotasks();
+      return view;
+    };
+    const expired = { sessionFailureCode: 'sovereign_session_expired' };
+    const inactive = { active: false, generationProtocolVersion: 2 };
+    const shownText = () => mockErrorHandler.mock.calls[0]?.[0]?.data?.text as string | undefined;
+
+    it.each([
+      ['sovereign_session_expired', 'com_ui_session_failure_expired'],
+      ['sovereign_sso_session_ended', 'com_ui_session_failure_ended'],
+      ['sovereign_refresh_token_rejected', 'com_ui_session_failure_rejected'],
+      ['sovereign_refresh_failed', 'com_ui_session_failure_unavailable'],
+    ] as const)(
+      'leaves the waiting state and shows the text of %s with the code',
+      async (code, key) => {
+        const view = await emitReconcile(inactive, { sessionFailureCode: code });
+        expect(mockSetSubmission).toHaveBeenCalledWith(null);
+        expect(mockErrorHandler).toHaveBeenCalledTimes(1);
+        const localized = i18n.isInitialized ? i18n.t(key) : key;
+        expect(shownText()).toBe(`${localized} (${code})`);
+        view.unmount();
+      },
+    );
+
+    it('settles although the status answer still says active, without subscribing again', async () => {
+      const view = await emitReconcile(
+        { active: true, createdAt: 1000, generationProtocolVersion: 2 },
+        expired,
+      );
+      expect(mockSetSubmission).toHaveBeenCalledWith(null);
+      expect(mockErrorHandler).toHaveBeenCalledTimes(1);
+      expect(mockSSEInstances).toHaveLength(1);
+      view.unmount();
+    });
+
+    it('settles on a status answer of a server without protocol v2, without subscribing again', async () => {
+      const view = await emitReconcile({ active: false }, expired);
+      expect(mockSetSubmission).toHaveBeenCalledWith(null);
+      expect(mockErrorHandler).toHaveBeenCalledTimes(1);
+      expect(mockSSEInstances).toHaveLength(1);
+      view.unmount();
+    });
+
+    it('does not show it twice when the saved error message is already in the history', async () => {
+      const view = await emitReconcile(inactive, expired, [
+        {
+          messageId: 'saved-error',
+          conversationId: CONV_ID,
+          parentMessageId: 'msg-1',
+          isCreatedByUser: false,
+          error: true,
+          text: 'saved',
+        } as TMessage,
+      ]);
+      expect(mockSetSubmission).toHaveBeenCalledWith(null);
+      expect(mockErrorHandler).not.toHaveBeenCalled();
+      view.unmount();
+    });
+
+    it('shows nothing for a code it does not know', async () => {
+      const view = await emitReconcile(inactive, { sessionFailureCode: 'toString' });
+      expect(mockSetSubmission).toHaveBeenCalledWith(null);
+      expect(mockErrorHandler).not.toHaveBeenCalled();
+      view.unmount();
+    });
   });
 
   it('ignores v2-only lifecycle reconciliation on a legacy generation', async () => {
