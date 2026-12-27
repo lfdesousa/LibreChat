@@ -12,6 +12,7 @@ const {
   setOpenIDAuthTokens,
   storeOpenIDSession,
 } = require('~/server/services/AuthService');
+const { saveSession } = require('~/server/services/AuditTraceAuth/settle');
 const getLogStores = require('~/cache/getLogStores');
 const { checkBan } = require('~/server/middleware');
 const { generateToken } = require('~/models');
@@ -52,6 +53,11 @@ function createOAuthHandler(redirectUri = domains.client) {
    * @param {NextFunction} next - Express next middleware function.
    */
   return async (req, res, next) => {
+    /**
+     * Set by the OpenID callback when it replaced the session id. Marked ready only once the new record holds
+     * the tokens and is saved; every other exit abandons it (the `finally`, a no-op after `ready`).
+     */
+    const replacement = req.sessionReplacement;
     try {
       if (res.headersSent) {
         return;
@@ -102,6 +108,11 @@ function createOAuthHandler(redirectUri = domains.client) {
         isEnabled(process.env.OPENID_REUSE_TOKENS) === true
       ) {
         await storeOpenIDLogin(req, res);
+        if (replacement) {
+          await saveSession(req.session);
+          /** No stored tokens means no owner: `ready` then abandons. */
+          replacement.ready(req.sessionID, req.session.openidTokens?.userId);
+        }
       } else {
         await setAuthTokens(req.user._id, res, null, req);
       }
@@ -109,6 +120,8 @@ function createOAuthHandler(redirectUri = domains.client) {
     } catch (err) {
       logger.error('Error in setting authentication tokens:', err);
       next(err);
+    } finally {
+      replacement?.abandon();
     }
   };
 }

@@ -333,6 +333,62 @@ describe('OpenID OAuth callback helpers', () => {
       expect(next.mock.calls[0][0]).toBeInstanceOf(Error);
     });
 
+    describe('ADDENDUM-1 S4: the interactive site registers its replacement', () => {
+      const handle = { ready: jest.fn(), abandon: jest.fn() };
+      const authenticatorWith = (beginSessionReplacement: unknown) =>
+        createOpenIDCallbackAuthenticator({
+          passport: {
+            authenticate: (_s: unknown, _o: unknown, cb: CallbackFn) => () =>
+              cb(null, { id: 'user-1' }, {}),
+          },
+          logger,
+          clientDomain: 'https://console.example',
+          authFailedError: 'auth_failed',
+          beginSessionReplacement,
+        } as unknown as OpenIDCallbackAuthenticatorOptions);
+      beforeEach(() => {
+        handle.ready.mockClear();
+        handle.abandon.mockClear();
+      });
+
+      it('begins with the ARRIVING id before the id is replaced, hands the handle on, and does not mark it ready itself', async () => {
+        const req = createRequest() as TestRequest & {
+          sessionID?: string;
+          sessionReplacement?: unknown;
+        };
+        const order: string[] = [];
+        withRegenerableSession(req, () => order.push('regenerate'));
+        const begin = jest.fn((r: { sessionID?: string }) => {
+          order.push(`begin:${r.sessionID}`);
+          return handle;
+        });
+        req.logIn = jest.fn((loginUser, _options, done) => {
+          req.user = loginUser;
+          done();
+        });
+        const next = createNext();
+        authenticatorWith(begin)(req, createResponse(), next);
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(order).toEqual(['begin:sid-arrived', 'regenerate']);
+        expect(req.sessionReplacement).toBe(handle);
+        expect(handle.ready).not.toHaveBeenCalled();
+        expect(next).toHaveBeenCalledWith();
+      });
+
+      it('abandons the replacement when the session cannot be replaced', async () => {
+        const req = createRequest() as TestRequest & { sessionID?: string };
+        req.sessionID = 'sid-arrived';
+        req.session = {
+          messages: [],
+          regenerate: jest.fn((done: (err?: unknown) => void) => done(new Error('store down'))),
+        } as TestRequest['session'];
+        req.logIn = jest.fn((_user, _options, done) => done());
+        authenticatorWith(jest.fn(() => handle))(req, createResponse(), createNext());
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(handle.abandon).toHaveBeenCalledTimes(1);
+      });
+    });
+
     it('does not touch a failed authentication: no regeneration for a callback that did not log in', async () => {
       const req = createRequest() as TestRequest & { sessionID?: string };
       const arrivedWith = withRegenerableSession(req);

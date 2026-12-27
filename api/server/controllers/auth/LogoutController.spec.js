@@ -68,6 +68,19 @@ afterAll(() => {
 
 describe('LogoutController', () => {
   describe('id_token_hint from session', () => {
+    it('logs one sign-out line with a hash of the session id, never the id', async () => {
+      const { logger } = require('@librechat/data-schemas');
+      const req = buildReq({ sessionID: 'sid-that-signs-out' });
+
+      await logoutController(req, buildRes());
+
+      const lines = logger.warn.mock.calls.filter((call) => call[0].includes('sign-out'));
+      expect(lines).toEqual([
+        ['[sovereign-session] sign-out', { sid: expect.stringMatching(/^[0-9a-f]{8}$/) }],
+      ]);
+      expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('sid-that-signs-out');
+    });
+
     it('sets id_token_hint when session has idToken', async () => {
       const req = buildReq();
       const res = buildRes();
