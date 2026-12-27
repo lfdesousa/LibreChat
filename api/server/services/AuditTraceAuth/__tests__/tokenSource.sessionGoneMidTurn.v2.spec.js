@@ -820,6 +820,37 @@ describe('GATE r2: nothing destroyed comes back, one bounded wait, overlapping r
     expect(await show(c.held.source.current())).toBe('TOKEN');
   });
 
+  it('H2e one failed load after the grant is a store error, never an expiry', async () => {
+    const c = await near();
+    const grant = holdGrant();
+    const ask = show(c.held.source.current());
+    await grant.at;
+    const get = c.store.get;
+    c.store.get = (sid, cb) => {
+      c.store.get = get;
+      cb(new Error('read ECONNRESET'));
+    };
+    grant.go();
+    expect(await ask).toBe('sovereign_refresh_failed/session_store_error');
+  });
+
+  it('H2f another user found under the own id after the grant: refused, and at every later ask', async () => {
+    const c = await near();
+    const sid = c.held.req.sessionID;
+    const grant = holdGrant();
+    const ask = show(c.held.source.current());
+    await grant.at;
+    const record = await c.record(sid);
+    record.openidTokens = {
+      accessToken: makeToken(nowS() + 300),
+      refreshToken: 'rt-2',
+      userId: 'user-2',
+    };
+    await new Promise((resolve) => c.store.set(sid, record, resolve));
+    grant.go();
+    expect([await ask, await show(c.held.source.current())]).toEqual([gone, gone]);
+  });
+
   it('H3 a re-login while the grant is in flight: the replaced id is not alive again, the turn follows', async () => {
     const c = await near();
     const sid = c.held.req.sessionID;
@@ -946,5 +977,147 @@ describe('GATE r2: nothing destroyed comes back, one bounded wait, overlapping r
     }
     await Promise.all([first, queued, fromNewSession]);
     expect(most).toBe(1);
+  });
+});
+
+/**
+ * REVIEW r1, F1: a request that is still pending after its own refresh. express-session saves a session it
+ * does not know to be saved when the reply ends, so the request's session must be re-read through the
+ * library's wrapped `reload`: nothing destroyed comes back and nothing newer is overwritten.
+ */
+describe('REVIEW r1: the reply of a pending request writes nothing back', () => {
+  let nowSpy;
+  beforeEach(() => {
+    clock.ms = T0_MS;
+    nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => clock.ms);
+    jest.clearAllMocks();
+    succession?._entries.clear();
+    openIdClient.refreshTokenGrant.mockImplementation(async () => ({
+      access_token: makeToken(nowS() + 300),
+      refresh_token: 'rt-1',
+      expires_in: 300,
+      claims: () => ({ sub: SUB }),
+    }));
+  });
+  const pending = [];
+  afterEach(() => {
+    pending.splice(0).forEach((end) => end());
+    nowSpy.mockRestore();
+  });
+  const defer = () => {
+    let go;
+    const p = new Promise((resolve) => {
+      go = resolve;
+    });
+    return { p, go };
+  };
+
+  /** A request that has refreshed its own token and now works on before it answers. */
+  const refreshedAndPending = async () => {
+    const c = makeConsole();
+    const login = await c.agent.post('/login');
+    c.sid = login.body.sid;
+    c.cookie = login.headers['set-cookie'][0].split(';')[0];
+    clock.ms = T0_MS + 280 * 1000;
+    const asked = defer();
+    const end = defer();
+    pending.push(end.go);
+    c.app.post('/pending', async (req, res) => {
+      req.user = { id: 'user-1', openidId: SUB };
+      await getTokenSource(req).current();
+      asked.go();
+      await end.p;
+      res.json({});
+    });
+    const reply = request(c.app)
+      .post('/pending')
+      .set('Cookie', c.cookie)
+      .then((x) => x);
+    await asked.p;
+    expect(openIdClient.refreshTokenGrant).toHaveBeenCalledTimes(1);
+    c.finish = async () => {
+      end.go();
+      await reply;
+    };
+    return c;
+  };
+
+  it('R9 the user signs out, then the reply ends: the signed-out record is not back', async () => {
+    const c = await refreshedAndPending();
+    await c.agent.post('/logout');
+    expect(Boolean(await c.record(c.sid))).toBe(false);
+    await c.finish();
+    expect(Boolean(await c.record(c.sid))).toBe(false);
+  });
+
+  it('R9b the same user re-logs in, then the reply ends: the replaced id is not alive', async () => {
+    const c = await refreshedAndPending();
+    await c.agent.post('/relogin-fresh?u=user-1');
+    expect(Boolean(await c.record(c.sid))).toBe(false);
+    await c.finish();
+    expect(Boolean(await c.record(c.sid))).toBe(false);
+  });
+
+  it('R9c newer tokens are stored meanwhile, then the reply ends: the newer tokens are kept', async () => {
+    const c = await refreshedAndPending();
+    const record = await c.record(c.sid);
+    record.openidTokens.refreshToken = 'rt-NEWER';
+    await new Promise((resolve) => c.store.set(c.sid, record, resolve));
+    await c.finish();
+    expect((await c.record(c.sid)).openidTokens.refreshToken).toBe('rt-NEWER');
+  });
+
+  it('R9d after a sign-out and the reply, the OLD cookie opens a new empty session', async () => {
+    const c = await refreshedAndPending();
+    await c.agent.post('/logout');
+    await c.finish();
+    c.app.get('/who', (req, res) =>
+      res.json({
+        sameId: req.sessionID === c.sid,
+        tokens: Boolean(req.session.openidTokens?.refreshToken),
+      }),
+    );
+    const who = await request(c.app).get('/who').set('Cookie', c.cookie);
+    expect(who.body).toEqual({ sameId: false, tokens: false });
+  });
+
+  it('R9e a token another request refreshed is taken without a grant, then sign-out: not back', async () => {
+    const c = makeConsole();
+    const login = await c.agent.post('/login');
+    const sid = login.body.sid;
+    const cookie = login.headers['set-cookie'][0].split(';')[0];
+    clock.ms = T0_MS + 280 * 1000;
+    const loaded = defer();
+    const refreshedElsewhere = defer();
+    const asked = defer();
+    const end = defer();
+    pending.push(end.go, refreshedElsewhere.go);
+    let given;
+    c.app.post('/pending', async (req, res) => {
+      req.user = { id: 'user-1', openidId: SUB };
+      loaded.go();
+      await refreshedElsewhere.p;
+      given = await getTokenSource(req).current();
+      asked.go();
+      await end.p;
+      res.json({});
+    });
+    const reply = request(c.app)
+      .post('/pending')
+      .set('Cookie', cookie)
+      .then((x) => x);
+    await loaded.p;
+    const record = await c.record(sid);
+    const other = makeToken(nowS() + 300);
+    record.openidTokens.accessToken = other;
+    await new Promise((resolve) => c.store.set(sid, record, resolve));
+    refreshedElsewhere.go();
+    await asked.p;
+    expect(given).toBe(other);
+    expect(openIdClient.refreshTokenGrant).not.toHaveBeenCalled();
+    await c.agent.post('/logout');
+    end.go();
+    await reply;
+    expect(Boolean(await c.record(sid))).toBe(false);
   });
 });

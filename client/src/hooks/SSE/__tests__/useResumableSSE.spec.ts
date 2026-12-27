@@ -2279,6 +2279,14 @@ describe('useResumableSSE', () => {
       view.unmount();
     });
 
+    it('settles on a status answer of a server without protocol v2, without subscribing again', async () => {
+      const view = await emitReconcile({ active: false }, expired);
+      expect(mockSetSubmission).toHaveBeenCalledWith(null);
+      expect(mockErrorHandler).toHaveBeenCalledTimes(1);
+      expect(mockSSEInstances).toHaveLength(1);
+      view.unmount();
+    });
+
     it('does not show it twice when the saved error message is already in the history', async () => {
       const view = await emitReconcile(inactive, expired, [
         {

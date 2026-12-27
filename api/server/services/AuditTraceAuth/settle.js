@@ -39,32 +39,48 @@ function saveSession(session) {
 }
 
 /**
- * Re-reads the request's session from its store by the steps of express-session's `reload`, keeping the two
- * ways it can fail apart: the store could not be read (rejects with the store's own error, also when the
- * record cannot be made a session) or it has no record for this id (`'missing'`).
- * A request without a store (a test double) keeps the `reload` behaviour.
+ * What the store holds now for this request's session, WITHOUT loading it into the request. express-session
+ * saves at the end of a reply any session it loaded and does not know to be saved, so a session that is only
+ * loaded and then signed out, replaced or refreshed elsewhere would be written back. A caller that only
+ * needs to look therefore looks here.
+ * A request without a store (a test double) is looked at through `reload`.
  *
- * @param {{session?: object, sessionID?: string, sessionStore?: {get?: Function, createSession?: Function}}} req
+ * @param {{session?: object, sessionID?: string, sessionStore?: {get?: Function}}} req
+ * @returns {Promise<object|undefined>} the record, `undefined` when there is none; rejects on a store fault
+ */
+function peekSession(req) {
+  if (typeof req?.sessionStore?.get === 'function') {
+    return readRecord(req.sessionStore, req.sessionID);
+  }
+  return readSession(req).then((read) => (read === 'loaded' ? req.session : undefined));
+}
+
+/**
+ * Loads the stored record into `req.session` through the session's own `reload`, which keeps it under
+ * express-session's save tracking. For a caller that is about to write and save it, and no other: see
+ * `peekSession`. Keeps the two ways a `reload` can fail apart: the store could not be read (rejects) or it
+ * has no record for this id (`'missing'`).
+ *
+ * @param {{session?: object, sessionID?: string, sessionStore?: {get?: Function}}} req
  * @returns {Promise<'loaded'|'missing'>} on `'loaded'`, `req.session` is the freshly read session
  */
 function readSession(req) {
-  const store = req?.sessionStore;
-  if (typeof store?.get !== 'function' || typeof store.createSession !== 'function') {
-    return reloadSession(req?.session).then(
-      () => 'loaded',
-      (error) => {
+  if (!req?.session) {
+    return Promise.resolve('missing');
+  }
+  return reloadSession(req.session).then(
+    () => 'loaded',
+    async (error) => {
+      if (typeof req.sessionStore?.get !== 'function') {
         logger.warn('[sovereign-token] session reload failed', error);
         return 'missing';
-      },
-    );
-  }
-  return readRecord(store, req.sessionID).then((record) => {
-    if (!record) {
+      }
+      if (await readRecord(req.sessionStore, req.sessionID)) {
+        throw error;
+      }
       return 'missing';
-    }
-    store.createSession(req, record);
-    return 'loaded';
-  });
+    },
+  );
 }
 
 /**
@@ -78,7 +94,7 @@ function readRecord(store, sid) {
   });
 }
 
-module.exports = { reloadSession, saveSession, readSession, readRecord };
+module.exports = { reloadSession, saveSession, peekSession, readSession, readRecord };
 
 /**
  * @param {{session?: {regenerate?: Function}}|undefined} req

@@ -5,7 +5,7 @@ const { logger } = require('@librechat/data-schemas');
 const { SESSION_EXPIRED, REFRESH_FAILED } = require('./sessionFailureMessages');
 const { classifyRefreshFailure } = require('./classifyRefreshFailure');
 const { SovereignSessionError } = require('./SovereignSessionError');
-const { readSession, readRecord, saveSession } = require('./settle');
+const { peekSession, readSession, readRecord, saveSession } = require('./settle');
 const { lookup, settledWithin, shortId, RELOGIN_WAIT_MS } = require('./sessionSuccession');
 const { withSessionLock } = require('./refreshLock');
 
@@ -87,13 +87,13 @@ const requireCollaborators = () => {
  * `OPENID_EXPIRY_BUFFER_SECONDS` of its `exp`.
  *
  * The source holds a HOLDER, never `req.session`: re-reading a session REPLACES `holder.session`
- * (express-session `store.createSession`), so a captured session object would go dead. The holder is
+ * (express-session `reload`), so a captured session object would go dead. The holder is
  * the request itself until the session id is replaced by a re-login of the SAME user; then it is a
  * detached `{sessionID, sessionStore}`. The request is never rebound: its reply must not carry the new
  * session's cookie to whoever held the replaced one.
  * Per refresh, under the per-session lock shared with `refreshController`:
- * read -> owner check -> grant -> read again -> write tokens -> save. A record that is gone at
- * either read is never written back.
+ * look -> owner check -> grant -> load again -> write tokens -> save. A record that is gone at
+ * either read is never written back, and a request that does not refresh loads and writes nothing.
  *
  * Failures are the four named `SovereignSessionError` codes; a final refusal (session
  * expired, session ended, token rejected) is remembered for the life of the request so a
@@ -160,16 +160,16 @@ class TokenSource {
       throw this.#final;
     }
     const req = this.#holder;
-    let read;
+    let record;
     try {
-      read = await readSession(req);
+      record = await peekSession(req);
     } catch (error) {
       throw storeFailure(error);
     }
-    if (read === 'missing') {
+    if (!record) {
       return this.#followOrFail(req.sessionID, 0);
     }
-    const stored = req.session?.openidTokens;
+    const stored = record.openidTokens;
     this.#assertOwnRecord(req.sessionID, stored);
     if (!isNearExpiry(stored.accessToken)) {
       return stored.accessToken;
@@ -195,20 +195,19 @@ class TokenSource {
 
     /**
      * A sign-out or a re-login may have destroyed the record while the grant ran: saving now would bring it
-     * back. A gap remains between this read and the save.
+     * back. A gap remains between this read and the save. This is the only place the record is loaded into
+     * the session, because the save that follows tells express-session that nothing is left to write.
      */
-    if (typeof req.sessionStore?.get === 'function') {
-      let alive;
-      try {
-        alive = await readRecord(req.sessionStore, req.sessionID);
-      } catch (error) {
-        throw storeFailure(error);
-      }
-      if (!alive) {
-        return this.#followOrFail(req.sessionID, 0);
-      }
-      this.#assertOwnRecord(req.sessionID, alive.openidTokens);
+    let read;
+    try {
+      read = await readSession(req);
+    } catch (error) {
+      throw storeFailure(error);
     }
+    if (read === 'missing') {
+      return this.#followOrFail(req.sessionID, 0);
+    }
+    this.#assertOwnRecord(req.sessionID, req.session.openidTokens);
 
     const refreshToken = tokenset.refresh_token || stored.refreshToken;
     const userId = stored.userId ?? this.#req.user?.id?.toString();
