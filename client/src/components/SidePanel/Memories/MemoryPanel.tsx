@@ -1,6 +1,6 @@
 import { useMemo, useState, useEffect } from 'react';
-import { Plus } from 'lucide-react';
 import { matchSorter } from 'match-sorter';
+import { Plus, ImagePlus } from 'lucide-react';
 import { SystemRoles, PermissionTypes, Permissions } from 'librechat-data-provider';
 import {
   Button,
@@ -23,11 +23,13 @@ import {
   useMemoriesQuery,
   useGetUserQuery,
 } from '~/data-provider';
+import { useImageUploadCapabilityQuery } from '~/data-provider/ImageLibrary';
 import { useLocalize, useAuthContext, useHasAccess } from '~/hooks';
 import { PanelFooter, PanelContent } from '~/components/ui';
 import MemoryCardSkeleton from './MemoryCardSkeleton';
 import MemoryCreateDialog from './MemoryCreateDialog';
 import MemoryUsageBadge from './MemoryUsageBadge';
+import { ImageUploadDialog } from './ImageUpload';
 import AdminSettings from './AdminSettings';
 import MemoryList from './MemoryList';
 import { cn } from '~/utils';
@@ -46,6 +48,10 @@ export default function MemoryPanel() {
   const [partitionFilter, setPartitionFilter] = useState(PARTITION_ALL);
   const [layerFilter, setLayerFilter] = useState<string>(MEMORY_LAYER_ALL);
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
+  const [imageDialogOpen, setImageDialogOpen] = useState(false);
+  const { data: imageCapability } = useImageUploadCapabilityQuery();
+  /** IR-1: offered only when the fork API says so (sovereign backend); else nothing shows. */
+  const canUploadImages = imageCapability?.upload === true;
   const [referenceSavedMemories, setReferenceSavedMemories] = useState(true);
 
   const updateMemoryPreferencesMutation = useUpdateMemoryPreferencesMutation({
@@ -225,6 +231,27 @@ export default function MemoryPanel() {
                 />
               </OGDialogTrigger>
             </MemoryCreateDialog>
+          )}
+          {hasCreateAccess && canUploadImages && (
+            <TooltipAnchor
+              description={localize('com_image_upload_open')}
+              side="bottom"
+              render={
+                <Button
+                  variant="outline"
+                  size="icon"
+                  className="size-9 shrink-0 bg-transparent"
+                  aria-label={localize('com_image_upload_open')}
+                  data-testid="image-upload-open"
+                  onClick={() => setImageDialogOpen(true)}
+                >
+                  <ImagePlus className="size-4" aria-hidden="true" />
+                </Button>
+              }
+            />
+          )}
+          {imageDialogOpen && (
+            <ImageUploadDialog open={imageDialogOpen} onOpenChange={setImageDialogOpen} />
           )}
         </div>
 

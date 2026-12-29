@@ -15,6 +15,7 @@ const staticRoute = require('./static');
 const messages = require('./messages');
 const memories = require('./memories');
 const audittraceEvidence = require('./audittraceEvidence');
+const audittraceImages = require('./audittraceImages');
 const presets = require('./presets');
 const projects = require('./projects');
 const prompts = require('./prompts');
@@ -79,6 +80,7 @@ module.exports = {
   messages,
   memories,
   audittraceEvidence,
+  audittraceImages,
   endpoints,
   assistants,
   categories,

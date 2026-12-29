@@ -32,6 +32,11 @@ jest.mock('~/data-provider', () => ({
   useDeleteMemoryMutation: () => ({ mutate: jest.fn(), isLoading: false }),
 }));
 
+/** IR-1: the panel asks the fork API whether image upload is offered; not in these tests. */
+jest.mock('~/data-provider/ImageLibrary', () => ({
+  useImageUploadCapabilityQuery: () => ({ data: undefined }),
+}));
+
 const mongoMemories: TUserMemory[] = [
   { key: 'favorite_language', value: 'TypeScript', updated_at: '2026-08-30T00:00:00.000Z' },
   { key: 'favorite_editor', value: 'VS Code', updated_at: '2026-08-29T00:00:00.000Z' },
