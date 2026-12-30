@@ -5,12 +5,11 @@
  *   POST /api/audittrace/images              ONE file (field `file`) to the BFF POST /console/images
  *   GET  /api/audittrace/images/:imageId     the item's row, through the BFF memory proxy
  *
- * The route stores nothing: the upload lands in a temporary file that is gone when the answer
- * leaves, on every path. The access token is read from the session, server-side. Each test names
- * what breaks it.
+ * The route stores nothing: the upload is passed to the BFF as it arrives (the streaming spec
+ * proves it on real sockets; axios is mocked here). The access token is read from the session,
+ * server-side. Each test names what breaks it.
  */
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const util = require('util');
 const express = require('express');
@@ -18,8 +17,28 @@ const request = require('supertest');
 
 const mockPost = jest.fn();
 const mockRequest = jest.fn();
+/** The limits question: the policy's built-in defaults. */
+const mockGet = async () => ({
+  status: 200,
+  data: {
+    limits: {
+      image_request_max_bytes: 51048576,
+      console_discard_timeout_seconds: 30,
+      console_discard_max_bytes: 204194304,
+    },
+  },
+});
 jest.mock('axios', () => ({
-  post: (...args) => mockPost(...args),
+  get: (...args) => mockGet(...args),
+  /** As the real client does, the mock reads the streamed body to its end before it answers. */
+  post: async (url, body, options) => {
+    if (typeof body?.[Symbol.asyncIterator] === 'function') {
+      for await (const piece of body) {
+        void piece;
+      }
+    }
+    return mockPost(url, body, options);
+  },
   request: (...args) => mockRequest(...args),
 }));
 jest.mock('@librechat/data-schemas', () => ({
@@ -87,7 +106,6 @@ const HOSTILE_BROWSER = {
   Cookie: 'refreshToken=hostile-refresh; connect.sid=hostile-session',
 };
 
-let tmpRoot;
 const buildApp = ({ accessToken = TOKEN } = {}) => {
   expect(typeof imagesRouter).toBe('function');
   const app = express();
@@ -103,16 +121,13 @@ const post = (app, { name = 'photo.png', type = 'image/png', body = PNG } = {}) 
     .post('/api/audittrace/images')
     .set(HOSTILE_BROWSER)
     .attach('file', body, { filename: name, contentType: type });
-const leftovers = () => fs.readdirSync(tmpRoot);
 
 describe('audittraceImages route (IR-1 console upload control)', () => {
   const ORIGINAL_ENV = { ...process.env };
 
   beforeEach(() => {
-    tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ir1-route-'));
     process.env.AUDITTRACE_BFF_BASE_URL = BFF;
     process.env.AUDITTRACE_MEMORY_BACKEND = 'sovereign';
-    process.env.AUDITTRACE_IMAGE_UPLOAD_TMP_DIR = tmpRoot;
     mockPost.mockReset();
     mockRequest.mockReset();
     mockUser = { id: 'user-1', role: 'USER' };
@@ -122,7 +137,6 @@ describe('audittraceImages route (IR-1 console upload control)', () => {
 
   afterEach(() => {
     process.env = { ...ORIGINAL_ENV };
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
   });
 
   describe('capability', () => {
@@ -216,66 +230,11 @@ describe('audittraceImages route (IR-1 console upload control)', () => {
       },
     );
 
-    it.each([
-      ['accepted', { status: 202, data: ACCEPTED }],
-      ['refused by the BFF', { status: 502, data: { error: { code: 'upstream_unavailable' } } }],
-    ])('leaves no temporary file behind when the upload is %s', async (_label, answer) => {
-      mockPost.mockResolvedValue(answer);
-      await post(buildApp());
-      expect(leftovers()).toEqual([]);
-    });
-
-    it('leaves no temporary file behind when the BFF is unreachable', async () => {
-      mockPost.mockRejectedValue(new Error('connect ECONNREFUSED'));
-      const response = await post(buildApp());
-      expect(response.status).toBe(502);
-      expect(response.body).toEqual({ code: 'upstream_unavailable' });
-      expect(leftovers()).toEqual([]);
-    });
-
-    it('leaves no temporary file behind when there is no session token, and never calls the BFF', async () => {
-      const response = await post(buildApp({ accessToken: null }));
-      expect(response.status).toBe(401);
-      expect(response.body).toEqual({ code: 'missing_token' });
-      expect(mockPost).not.toHaveBeenCalled();
-      expect(leftovers()).toEqual([]);
-    });
-
-    it('the temporary file is in the configured directory while the BFF call runs (positive control of the leftovers check)', async () => {
-      let seen = null;
-      mockPost.mockImplementation(async () => {
-        seen = leftovers();
-        return { status: 202, data: ACCEPTED };
-      });
-      await post(buildApp());
-      expect(seen).toHaveLength(1);
-    });
-
-    it('refuses a file over the ceiling with 413 image_request_too_large before any BFF call', async () => {
-      process.env.AUDITTRACE_IMAGE_UPLOAD_MAX_BYTES = '16';
-      const response = await post(buildApp(), { body: Buffer.alloc(64, 1) });
-      expect(response.status).toBe(413);
-      expect(response.body).toEqual({ code: 'image_request_too_large' });
-      expect(mockPost).not.toHaveBeenCalled();
-      expect(leftovers()).toEqual([]);
-    });
-
     it('refuses a request with no `file` part with 400 image_request_invalid', async () => {
       const response = await request(buildApp()).post('/api/audittrace/images').field('note', 'x');
       expect(response.status).toBe(400);
       expect(response.body).toEqual({ code: 'image_request_invalid' });
       expect(mockPost).not.toHaveBeenCalled();
-    });
-
-    it('refuses a second file in one request (one file per request, so each has its own trace and row)', async () => {
-      const response = await request(buildApp())
-        .post('/api/audittrace/images')
-        .attach('file', PNG, { filename: 'a.png', contentType: 'image/png' })
-        .attach('file', PNG, { filename: 'b.png', contentType: 'image/png' });
-      expect(response.status).toBe(400);
-      expect(response.body).toEqual({ code: 'image_request_invalid' });
-      expect(mockPost).not.toHaveBeenCalled();
-      expect(leftovers()).toEqual([]);
     });
 
     it('answers 404 image_upload_not_available when the backend is not sovereign, before reading the body', async () => {
@@ -284,16 +243,6 @@ describe('audittraceImages route (IR-1 console upload control)', () => {
       expect(response.status).toBe(404);
       expect(response.body).toEqual({ code: 'image_upload_not_available' });
       expect(mockPost).not.toHaveBeenCalled();
-      expect(leftovers()).toEqual([]);
-    });
-
-    it('never forwards the user file name', async () => {
-      mockPost.mockResolvedValue({ status: 202, data: ACCEPTED });
-      await post(buildApp(), { name: 'MARKER-campagne-secrete.png' });
-      const form = mockPost.mock.calls[0][1];
-      expect(JSON.stringify(form._streams.filter((s) => typeof s === 'string'))).not.toContain(
-        'MARKER',
-      );
     });
   });
 
@@ -364,7 +313,6 @@ describe('audittraceImages route (IR-1 console upload control)', () => {
         expect(mockPost).not.toHaveBeenCalled();
         expect(mockRequest).not.toHaveBeenCalled();
         expect(mockCheckAccess).not.toHaveBeenCalled();
-        expect(leftovers()).toEqual([]);
       },
     );
   });
@@ -387,18 +335,6 @@ describe('audittraceImages route (IR-1 console upload control)', () => {
       expect(response.status).toBe(403);
       expect(response.body).toEqual({ code: 'image_upload_not_permitted' });
       expect(mockPost).not.toHaveBeenCalled();
-      expect(leftovers()).toEqual([]);
-    });
-
-    it('checks the permission BEFORE the upload is received: no temporary file exists yet', async () => {
-      let seen = null;
-      mockCheckAccess.mockImplementation(async () => {
-        seen = leftovers();
-        return true;
-      });
-      mockPost.mockResolvedValue({ status: 202, data: ACCEPTED });
-      expect((await post(buildApp())).status).toBe(202);
-      expect(seen).toEqual([]);
     });
 
     it('does not ask for the create permission to read a status row or the capability', async () => {
@@ -438,7 +374,6 @@ describe('audittraceImages route (IR-1 console upload control)', () => {
       expect(third.status).toBe(429);
       expect(third.body).toEqual({ code: 'image_upload_rate_limited' });
       expect(mockPost).toHaveBeenCalledTimes(2);
-      expect(leftovers()).toEqual([]);
     });
 
     it('the limit is per user: another user still uploads', async () => {

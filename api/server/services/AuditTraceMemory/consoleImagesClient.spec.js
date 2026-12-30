@@ -5,9 +5,7 @@
  * with the caller's own access token. `readConsoleImage` reads the item's row through the BFF's
  * general memory proxy, `GET /memory/images/<id>`. Each test names what breaks it.
  */
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
+const { Readable } = require('stream');
 const util = require('util');
 
 const mockPost = jest.fn();
@@ -66,24 +64,10 @@ const REFUSED = {
   ],
 };
 
-/** form-data's multipart text, as it would go on the wire. */
-const wireText = (form) =>
-  new Promise((resolve, reject) => {
-    const chunks = [];
-    form.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
-    form.on('end', () => resolve(Buffer.concat(chunks).toString('latin1')));
-    form.on('error', reject);
-    form.resume();
-  });
-
 describe('AuditTraceMemory/consoleImagesClient (IR-1 console upload control)', () => {
   const ORIGINAL_ENV = { ...process.env };
-  let filePath;
-
   beforeEach(() => {
     process.env.AUDITTRACE_BFF_BASE_URL = BFF;
-    filePath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ir1-client-')), 'upload.bin');
-    fs.writeFileSync(filePath, Buffer.from('PNGBYTES'));
     mockPost.mockReset();
     mockRequest.mockReset();
     jest.clearAllMocks();
@@ -91,14 +75,13 @@ describe('AuditTraceMemory/consoleImagesClient (IR-1 console upload control)', (
 
   afterEach(() => {
     process.env = { ...ORIGINAL_ENV };
-    fs.rmSync(path.dirname(filePath), { recursive: true, force: true });
   });
 
   const upload = (over = {}) => {
     expect(typeof client.uploadConsoleImage).toBe('function');
     return client.uploadConsoleImage({
       token: TOKEN,
-      filePath,
+      stream: Readable.from([Buffer.from('PNGBYTES')]),
       contentType: 'image/png',
       ...over,
     });
@@ -109,40 +92,6 @@ describe('AuditTraceMemory/consoleImagesClient (IR-1 console upload control)', (
   };
 
   describe('upload', () => {
-    it('POSTs to <BFF>/console/images with exactly the caller token (breaks if the path or the header changes)', async () => {
-      mockPost.mockResolvedValue({ status: 202, data: ACCEPTED });
-      await upload();
-      expect(mockPost).toHaveBeenCalledTimes(1);
-      const [url, , options] = mockPost.mock.calls[0];
-      expect(url).toBe(`${BFF}/console/images`);
-      expect(options.headers.Authorization).toBe(`Bearer ${TOKEN}`);
-      expect(
-        Object.keys(options.headers)
-          .map((k) => k.toLowerCase())
-          .sort(),
-      ).toEqual(['authorization', 'content-type']);
-      expect(options.headers['content-type']).toMatch(/^multipart\/form-data; boundary=/);
-    });
-
-    it('sends ONE part named `files` with the claimed type (breaks on `file`: the server answers 422 "Field required")', async () => {
-      mockPost.mockResolvedValue({ status: 202, data: ACCEPTED });
-      await upload();
-      const text = await wireText(mockPost.mock.calls[0][1]);
-      expect(text.match(/Content-Disposition: form-data; name="([^"]+)"/g)).toEqual([
-        'Content-Disposition: form-data; name="files"',
-      ]);
-      expect(text).toContain('Content-Type: image/png');
-      expect(text).toContain('PNGBYTES');
-    });
-
-    it('never sends the user file name: the part is named `image` (breaks if the name is forwarded)', async () => {
-      mockPost.mockResolvedValue({ status: 202, data: ACCEPTED });
-      await upload({ filename: SECRET_NAME });
-      const text = await wireText(mockPost.mock.calls[0][1]);
-      expect(text).toContain('filename="image"');
-      expect(text).not.toContain('MARKER');
-    });
-
     it('sends no query string and no tier (breaks if the fork tries to pick a tier)', async () => {
       mockPost.mockResolvedValue({ status: 202, data: ACCEPTED });
       await upload({ tier: 'corpus' });

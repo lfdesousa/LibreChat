@@ -1,7 +1,4 @@
-const os = require('os');
-const crypto = require('crypto');
-const fsp = require('fs/promises');
-const multer = require('multer');
+const busboy = require('busboy');
 const express = require('express');
 const rateLimit = require('express-rate-limit');
 const { logger } = require('@librechat/data-schemas');
@@ -13,6 +10,10 @@ const {
   readConsoleImage,
   ConsoleImageRefusal,
 } = require('~/server/services/AuditTraceMemory/consoleImagesClient');
+const {
+  currentLimits,
+  lastKnownLimits,
+} = require('~/server/services/AuditTraceMemory/consoleImageLimits');
 const { isSovereignBackend } = require('~/server/services/AuditTraceMemory/config');
 const { getFreshAccessToken } = require('~/server/services/AuditTraceAuth');
 const { requireJwtAuth } = require('~/server/middleware');
@@ -21,15 +22,19 @@ const { getRoleByName } = require('~/models');
 /**
  * IR-1 console upload control: the fork's image routes.
  *
- * Stores nothing: no Mongo, no cache; the upload is a temporary file removed before the answer
- * leaves, on every path. One file per request, so each file has its own trace and audit row.
+ * Stores nothing: no Mongo, no cache, no temporary file, no copy of the file in memory. The upload
+ * is passed to the BFF piece by piece as it arrives (IR-1 ADDENDUM-4). One file per request, so
+ * each file has its own trace and audit row.
  * The access token is read server-side from the session (the evidence route's pattern).
  * Every answer of these routes is JSON, `{code[, message]}` when it refuses.
  */
 const router = express.Router();
 
-/** The BFF's ceiling for this route (`console_images_max_body_bytes`); the server sets the file cap. */
-const DEFAULT_MAX_BYTES = 51048576;
+/**
+ * The request ceiling and the two bounds of the discard are NOT settings of the console: they are
+ * the request-limits policy's `image_request_max_bytes`, `console_discard_timeout_seconds` and
+ * `console_discard_max_bytes`, read from the BFF (`consoleImageLimits`, IR-1 ADDENDUM-6).
+ */
 /** Three full selections of 20 files. */
 const DEFAULT_USER_MAX = 60;
 const DEFAULT_USER_WINDOW_MINUTES = 15;
@@ -38,11 +43,21 @@ const positiveInt = (value, fallback) => {
   const parsed = Number(value);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
 };
-const maxBytes = () =>
-  positiveInt(process.env.AUDITTRACE_IMAGE_UPLOAD_MAX_BYTES, DEFAULT_MAX_BYTES);
-const tmpDir = () => process.env.AUDITTRACE_IMAGE_UPLOAD_TMP_DIR || os.tmpdir();
+/**
+ * What a one-file form adds around the file: busboy refuses a part header over 16 KiB, and a
+ * boundary line is at most 70 characters (RFC 2046) plus its dashes and line ends, twice.
+ */
+const FORM_FRAMING_MAX_BYTES = 16 * 1024 + 2 * 80;
+/**
+ * More than the client ever puts around the file on the way out (two boundary lines, one part
+ * header with a type of at most 255 characters): a file the console accepts always fits the
+ * BFF's ceiling, so the BFF never has to refuse it mid-stream.
+ */
+const OUTBOUND_FRAMING_MAX_BYTES = 512;
+/** The largest file this route passes on. */
+const maxFileBytes = (limits) => limits.image_request_max_bytes - OUTBOUND_FRAMING_MAX_BYTES;
 
-/** An answer as data, so a route can clean up BEFORE it sends anything. */
+/** An answer as data. */
 const refusal = (status, code, message) => ({
   status,
   body: typeof message === 'string' ? { code, message } : { code },
@@ -58,6 +73,51 @@ const errorAnswer = (error) => {
 };
 
 const send = (res, answer) => res.status(answer.status).json(answer.body);
+/**
+ * Read what a refused request still sends and drop it, piece by piece, so that a browser which is
+ * still sending can read the answer it was already given. Bounded in time and in bytes by the
+ * policy (`console_discard_timeout_seconds`, `console_discard_max_bytes`): past either bound the
+ * connection is closed.
+ */
+const discardRest = (req, limits) => {
+  if (req.complete || req.destroyed) {
+    return;
+  }
+  const { socket } = req;
+  const bound = limits.console_discard_max_bytes;
+  let dropped = 0;
+  let timer;
+  const count = (piece) => {
+    dropped += piece.length;
+    if (dropped > bound) {
+      cut();
+    }
+  };
+  const done = () => {
+    clearTimeout(timer);
+    req.off('data', count);
+    socket.off('close', done);
+  };
+  const cut = () => {
+    done();
+    req.destroy();
+  };
+  timer = setTimeout(cut, limits.console_discard_timeout_seconds * 1000);
+  req.on('data', count);
+  req.once('end', done);
+  req.once('close', done);
+  /** Once the answer has left, `req` is no longer told that the connection closed: ask the socket. */
+  socket.once('close', done);
+  req.resume();
+};
+/**
+ * An answer decided before the request ended: it leaves AT ONCE, so a browser that stopped
+ * sending has it; only then is the rest of the body dropped (IR-1 ADDENDUM-5).
+ */
+const sendEarly = (req, res, answer, limits) => {
+  send(res, answer);
+  discardRest(req, limits);
+};
 
 /** Every route below needs the console login: the session token is read server-side. */
 router.use(requireJwtAuth);
@@ -93,65 +153,121 @@ const requireCreate = async (req, res, next) => {
 
 const getAccessToken = async (req) => (await getFreshAccessToken(req)) || null;
 
-/** Remove every file multer wrote for this request; a missing file is not an error. */
-const removeUploads = async (req) => {
-  /** After a refused second file multer leaves `req.file` set WITHOUT a path: skip it. */
-  const paths = [req.file, ...(Array.isArray(req.files) ? req.files : [])]
-    .map((file) => file?.path)
-    .filter((filePath) => typeof filePath === 'string');
-  await Promise.all(paths.map((filePath) => fsp.rm(filePath, { force: true })));
+const TOO_LARGE = refusal(413, 'image_request_too_large');
+const INVALID = refusal(400, 'image_request_invalid');
+
+/** Refused by its declared length, before a byte of the body is read. */
+const declaredTooLarge = (req, limits) => {
+  const declared = Number(req.headers['content-length']);
+  return (
+    Number.isFinite(declared) && declared > limits.image_request_max_bytes + FORM_FRAMING_MAX_BYTES
+  );
 };
 
-/** multer for one request: read per request so the ceiling and directory follow the environment. */
-const receiveOne = (req, res) =>
-  new Promise((resolve, reject) => {
-    const upload = multer({
-      storage: multer.diskStorage({
-        destination: (_req, _file, cb) => cb(null, tmpDir()),
-        /** Never the user's file name: a random one. */
-        filename: (_req, _file, cb) => cb(null, `ir1-${crypto.randomUUID()}`),
-      }),
-      limits: { fileSize: maxBytes(), files: 1, fields: 0 },
-    }).single('file');
-    upload(req, res, (error) => (error ? reject(error) : resolve()));
-  });
-
-/** Receive the one file and forward it; every outcome is an answer. */
-const forwardUpload = async (req, res) => {
-  try {
-    await receiveOne(req, res);
-  } catch (error) {
-    const tooLarge = error instanceof multer.MulterError && error.code === 'LIMIT_FILE_SIZE';
-    return tooLarge
-      ? refusal(413, 'image_request_too_large')
-      : refusal(400, 'image_request_invalid');
-  }
-  if (!req.file) {
-    return refusal(400, 'image_request_invalid');
-  }
-  try {
-    const { status, items } = await uploadConsoleImage({
-      token: await getAccessToken(req),
-      filePath: req.file.path,
-      contentType: req.file.mimetype,
+/**
+ * Pass the one file through to the BFF as it arrives. Resolves with `{answer, early}`: `early`
+ * when the answer is decided before the browser finished sending. Resolves with `null` when the
+ * browser went away: there is nobody to answer.
+ */
+const forwardUpload = (req, token, limits) =>
+  new Promise((resolve) => {
+    const outbound = new AbortController();
+    let parser;
+    let settled = false;
+    let forwarding = false;
+    let inboundComplete = false;
+    let endInbound;
+    const inboundEnded = new Promise((resolveEnded, rejectEnded) => {
+      endInbound = { well: resolveEnded, badly: rejectEnded };
     });
-    return { status, body: { items } };
-  } catch (error) {
-    return errorAnswer(error);
-  }
-};
+    /** A refused upload also rejects this; the outbound body is the only listener that matters. */
+    inboundEnded.catch(() => undefined);
+
+    const settle = (answer) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (!inboundComplete) {
+        req.unpipe(parser);
+        outbound.abort();
+        endInbound.badly(new Error('refused'));
+      }
+      resolve(answer === null ? null : { answer, early: !inboundComplete });
+    };
+
+    try {
+      parser = busboy({
+        headers: req.headers,
+        /** busboy reports `limit` when a file REACHES `fileSize`: one more than the largest accepted. */
+        limits: { fileSize: maxFileBytes(limits) + 1, files: 1, fields: 0 },
+      });
+    } catch {
+      return resolve({ answer: INVALID, early: true });
+    }
+    parser.on('file', (field, stream, info) => {
+      if (forwarding || field !== 'file') {
+        stream.resume();
+        return settle(INVALID);
+      }
+      forwarding = true;
+      stream.on('limit', () => settle(TOO_LARGE));
+      uploadConsoleImage({
+        token,
+        stream,
+        contentType: info.mimeType,
+        inboundEnded,
+        signal: outbound.signal,
+      }).then(
+        ({ status, items }) => settle({ status, body: { items } }),
+        (error) => settle(errorAnswer(error)),
+      );
+    });
+    for (const limit of ['filesLimit', 'fieldsLimit']) {
+      parser.on(limit, () => settle(INVALID));
+    }
+    parser.on('error', () => settle(INVALID));
+    parser.on('close', () => {
+      if (settled) {
+        return;
+      }
+      if (!forwarding) {
+        return settle(INVALID);
+      }
+      inboundComplete = true;
+      endInbound.well();
+    });
+    req.on('close', () => {
+      if (!req.complete) {
+        settle(null);
+      }
+    });
+    req.pipe(parser);
+  });
 
 router.get('/capability', (_req, res) => res.status(200).json({ upload: isSovereignBackend() }));
 
 router.post('/', requireSovereign, uploadUserLimiter, requireCreate, async (req, res) => {
-  let answer;
+  /** The token first: the body is not read, and the BFF is not asked, for a caller who has none. */
+  let token;
   try {
-    answer = await forwardUpload(req, res);
-  } finally {
-    /** Before the answer leaves: the temporary file never outlives its request. */
-    await removeUploads(req);
+    token = await getAccessToken(req);
+  } catch (error) {
+    return sendEarly(req, res, errorAnswer(error), lastKnownLimits());
   }
-  return send(res, answer);
+  if (!token) {
+    return sendEarly(req, res, refusal(401, 'missing_token'), lastKnownLimits());
+  }
+  /** ONE reading of the limits for the whole request: its ceiling and its discard agree. */
+  const limits = await currentLimits(token);
+  if (declaredTooLarge(req, limits)) {
+    return sendEarly(req, res, TOO_LARGE, limits);
+  }
+  const outcome = await forwardUpload(req, token, limits);
+  if (outcome === null) {
+    return undefined;
+  }
+  return outcome.early ? sendEarly(req, res, outcome.answer, limits) : send(res, outcome.answer);
 });
 
 router.get('/:imageId', async (req, res) => {
