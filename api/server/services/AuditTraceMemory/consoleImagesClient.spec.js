@@ -92,6 +92,22 @@ describe('AuditTraceMemory/consoleImagesClient (IR-1 console upload control)', (
   };
 
   describe('upload', () => {
+    it('never closes the body of a file that was cut at the ceiling (breaks if the truncation check is dropped)', async () => {
+      const sent = [];
+      mockPost.mockImplementation(async (_url, body) => {
+        for await (const piece of body) {
+          sent.push(piece);
+        }
+        return { status: 202, data: ACCEPTED };
+      });
+      const stream = Readable.from([Buffer.from('PNGBYTES')]);
+      stream.truncated = true;
+      await expect(upload({ stream })).rejects.toMatchObject({ status: 502 });
+      const body = Buffer.concat(sent).toString('latin1');
+      expect(body).toContain('PNGBYTES');
+      expect(body).not.toContain('--\r\n');
+    });
+
     it('sends no query string and no tier (breaks if the fork tries to pick a tier)', async () => {
       mockPost.mockResolvedValue({ status: 202, data: ACCEPTED });
       await upload({ tier: 'corpus' });

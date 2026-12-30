@@ -130,14 +130,17 @@ const uploadUserLimiter = rateLimit({
     1000,
   max: positiveInt(process.env.AUDITTRACE_IMAGE_UPLOAD_USER_MAX, DEFAULT_USER_MAX),
   keyGenerator: (req) => req.user.id,
-  handler: (_req, res) => send(res, refusal(429, 'image_upload_rate_limited')),
+  handler: (req, res) =>
+    sendEarly(req, res, refusal(429, 'image_upload_rate_limited'), lastKnownLimits()),
   store: limiterCache('audittrace_image_upload_user_limiter'),
   standardHeaders: false,
   legacyHeaders: false,
 });
 
-const requireSovereign = (_req, res, next) =>
-  isSovereignBackend() ? next() : send(res, refusal(404, 'image_upload_not_available'));
+const requireSovereign = (req, res, next) =>
+  isSovereignBackend()
+    ? next()
+    : sendEarly(req, res, refusal(404, 'image_upload_not_available'), lastKnownLimits());
 
 /** The permission the button needs, checked where it counts, before the body is received. */
 const requireCreate = async (req, res, next) => {
@@ -148,7 +151,9 @@ const requireCreate = async (req, res, next) => {
     permissions: [Permissions.USE, Permissions.CREATE],
     getRoleByName,
   });
-  return allowed ? next() : send(res, refusal(403, 'image_upload_not_permitted'));
+  return allowed
+    ? next()
+    : sendEarly(req, res, refusal(403, 'image_upload_not_permitted'), lastKnownLimits());
 };
 
 const getAccessToken = async (req) => (await getFreshAccessToken(req)) || null;
@@ -182,6 +187,12 @@ const forwardUpload = (req, token, limits) =>
     });
     /** A refused upload also rejects this; the outbound body is the only listener that matters. */
     inboundEnded.catch(() => undefined);
+    /** The file and its claimed type, once the browser has sent the part header. */
+    let endFile;
+    const file = new Promise((resolveFile, rejectFile) => {
+      endFile = { well: resolveFile, badly: rejectFile };
+    });
+    file.catch(() => undefined);
 
     const settle = (answer) => {
       if (settled) {
@@ -192,6 +203,7 @@ const forwardUpload = (req, token, limits) =>
         req.unpipe(parser);
         outbound.abort();
         endInbound.badly(new Error('refused'));
+        endFile.badly(new Error('refused'));
       }
       resolve(answer === null ? null : { answer, early: !inboundComplete });
     };
@@ -206,22 +218,18 @@ const forwardUpload = (req, token, limits) =>
       return resolve({ answer: INVALID, early: true });
     }
     parser.on('file', (field, stream, info) => {
+      /**
+       * A body cut off inside a part destroys that part's stream with an error. Nobody listening
+       * is an uncaught exception, and the console exits on one: every file stream is listened to.
+       */
+      stream.on('error', () => settle(INVALID));
       if (forwarding || field !== 'file') {
         stream.resume();
         return settle(INVALID);
       }
       forwarding = true;
       stream.on('limit', () => settle(TOO_LARGE));
-      uploadConsoleImage({
-        token,
-        stream,
-        contentType: info.mimeType,
-        inboundEnded,
-        signal: outbound.signal,
-      }).then(
-        ({ status, items }) => settle({ status, body: { items } }),
-        (error) => settle(errorAnswer(error)),
-      );
+      endFile.well({ stream, contentType: info.mimeType });
     });
     for (const limit of ['filesLimit', 'fieldsLimit']) {
       parser.on(limit, () => settle(INVALID));
@@ -243,6 +251,16 @@ const forwardUpload = (req, token, limits) =>
       }
     });
     req.pipe(parser);
+    /**
+     * The BFF request is opened now, not when the file starts: from then on the BFF's slow-body
+     * deadline (`body_idle_timeout_seconds`) covers a browser that stops before the first byte of
+     * the file, as it covers one that stops in the middle. A body that is already here and is
+     * refused aborts it before anything is sent.
+     */
+    uploadConsoleImage({ token, file, inboundEnded, signal: outbound.signal }).then(
+      ({ status, items }) => settle({ status, body: { items } }),
+      (error) => settle(errorAnswer(error)),
+    );
   });
 
 router.get('/capability', (_req, res) => res.status(200).json({ upload: isSovereignBackend() }));
@@ -283,6 +301,6 @@ router.get('/:imageId', async (req, res) => {
 });
 
 /** Whatever else fails (role lookup, limiter store) answers `{code}`, never an HTML error page. */
-router.use((error, _req, res, _next) => send(res, errorAnswer(error)));
+router.use((error, req, res, _next) => sendEarly(req, res, errorAnswer(error), lastKnownLimits()));
 
 module.exports = router;

@@ -127,7 +127,7 @@ const startBff = async (answer = { status: 202, body: { items: [{ index: 0 }] } 
 };
 
 /** The stand-in browser: one multipart request whose pieces the test sends when it chooses. */
-const browser = (port, { length } = {}) => {
+const browser = (port, { length, agent } = {}) => {
   const boundary = `----browser${crypto.randomUUID()}`;
   const headers = { 'content-type': `multipart/form-data; boundary=${boundary}` };
   if (length !== undefined) {
@@ -139,6 +139,7 @@ const browser = (port, { length } = {}) => {
     method: 'POST',
     path: '/api/audittrace/images',
     headers,
+    agent,
   });
   const answer = new Promise((resolve) => {
     req.on('response', (res) => {
@@ -850,5 +851,184 @@ describe('audittraceImages route streams the upload (IR-1 ADDENDUM-4 and ADDENDU
       console_discard_max_bytes: 64 * 1048576,
     });
     expect(await sendRefused(32 * 1048576)).toEqual({ status: 413, failed: null });
+  }, 8000);
+
+  // ---------------------------------------------------------- review r1: A1, A2, A4
+  it.each([
+    ['not one byte of the body', () => ''],
+    ['half a part header', (head) => head().slice(0, 40)],
+    ['a whole part header and no file byte', (head) => head()],
+  ])(
+    'a browser that sends %s is answered by the slow-body deadline of the BFF (breaks if the BFF request waits for the file)',
+    async (_what, piece) => {
+      await startEarlyBff({ status: 408, body: { error: { code: 'request_body_timeout' } } });
+      const { req, answer, head } = browser(consolePort, { length: 1024 * 1024 });
+      req.on('error', () => undefined);
+      req.flushHeaders();
+      req.write(piece(head));
+      expect(await answer).toEqual({ status: 408, body: { code: 'image_request_body_timeout' } });
+      req.destroy();
+    },
+    5000,
+  );
+
+  it('a file that starts after the BFF request is open still arrives as one well-formed part (breaks if the part header is sent before the type is known, or twice)', async () => {
+    await start();
+    const { req, answer, head, tail } = browser(consolePort);
+    req.write(head().slice(0, 20));
+    await until(() => bff.seen[0]?.bytes > 0, 'the BFF request is open');
+    expect(bff.seen[0].text).not.toContain('Content-Disposition');
+    req.end(head().slice(20) + 'PNGDATA' + tail);
+    expect((await answer).status).toBe(202);
+    const boundary = bff.seen[0].headers['content-type'].split('boundary=')[1];
+    expect(bff.seen[0].text).toBe(
+      `--${boundary}\r\nContent-Disposition: form-data; name="files"; filename="image"\r\n` +
+        `Content-Type: image/png\r\n\r\nPNGDATA\r\n--${boundary}--\r\n`,
+    );
+  });
+
+  it('a whole body that is refused for its own shape opens no BFF request (breaks if a refused upload is not aborted before anything is sent)', async () => {
+    await start();
+    const { req, answer, head, tail } = browser(consolePort);
+    req.end(head('wrong') + 'PNGDATA' + tail);
+    expect((await answer).status).toBe(400);
+    await roundTrips();
+    expect(bff.seen).toEqual([]);
+  });
+
+  /** The console with its modules loaded anew, after the environment was set. */
+  const remount = () => {
+    jest.isolateModules(() => {
+      imagesRouter = require('./audittraceImages');
+    });
+    const app = express();
+    app.use('/api/audittrace/images', imagesRouter);
+    consoleServer.removeAllListeners('request');
+    consoleServer.on('request', app);
+  };
+
+  /** Each refusal of the route that is decided before the body is looked at. */
+  const EARLY = {
+    'no permission (403)': [403, () => (mockAllowed = false)],
+    'the memory server not selected (404)': [
+      404,
+      () => (process.env.AUDITTRACE_MEMORY_BACKEND = 'mongo'),
+    ],
+    'the user limit (429)': [
+      429,
+      async () => {
+        process.env.AUDITTRACE_IMAGE_UPLOAD_USER_MAX = '1';
+        remount();
+        expect((await send([Buffer.from('a')])).status).toBe(202);
+      },
+    ],
+    'a failing role lookup (500)': [
+      500,
+      () => {
+        mockAllowed = { then: (_resolve, reject) => reject(new Error('role lookup')) };
+      },
+    ],
+  };
+
+  /** Send `length` bytes a megabyte at a time until the console closes; say how far it read. */
+  const pour = async (length) => {
+    const connection = new Promise((resolve) => consoleServer.once('connection', resolve));
+    /** Its own connection: the server side of it is what says how much was read. */
+    const { req, answer } = browser(consolePort, {
+      length,
+      agent: new http.Agent({ keepAlive: true }),
+    });
+    const serverSide = await connection;
+    const piece = Buffer.alloc(1048576, 7);
+    let sent = 0;
+    req.on('error', () => undefined);
+    /** Paced by the write callback: a client that has its answer is told of no more `drain`. */
+    const push = () => {
+      if (serverSide.destroyed || sent >= length) {
+        return req.end();
+      }
+      const next = piece.subarray(0, Math.min(piece.length, length - sent));
+      sent += next.length;
+      return req.write(next, () => setImmediate(push));
+    };
+    push();
+    const { status } = await answer;
+    await until(
+      () => serverSide.bytesRead >= length || serverSide.destroyed,
+      'the console read the refused body or closed the connection',
+    );
+    return { status, read: serverSide.bytesRead };
+  };
+
+  it.each(Object.keys(EARLY).flatMap((name) => [1, 51].map((megabytes) => [name, megabytes])))(
+    'refused for %s, a body of %i MB is read to its end (breaks if the connection is cut under a sender within the bound)',
+    async (name, megabytes) => {
+      await start();
+      const [status, arrange] = EARLY[name];
+      await arrange();
+      const got = await pour(megabytes * 1000000);
+      expect(got.status).toBe(status);
+      expect(got.read).toBeGreaterThanOrEqual(megabytes * 1000000);
+    },
+    15000,
+  );
+
+  it.each(Object.keys(EARLY))(
+    'refused for %s, a body of 254 MB is not read past the byte bound of the policy (breaks if node drains it without a bound)',
+    async (name) => {
+      await start();
+      const [status, arrange] = EARLY[name];
+      await arrange();
+      const got = await pour(254000000);
+      expect(got.status).toBe(status);
+      expect(got.read).toBeGreaterThan(POLICY_DEFAULTS.console_discard_max_bytes);
+      expect(got.read).toBeLessThan(254000000);
+    },
+    30000,
+  );
+
+  it.each(Object.keys(EARLY))(
+    'refused for %s, a sender that stays silent is cut at the time bound of the policy (breaks if it waits for node)',
+    async (name) => {
+      await start(undefined, { console_discard_timeout_seconds: 1 });
+      expect((await send([Buffer.from('a')])).status).toBe(202);
+      const [status, arrange] = EARLY[name];
+      await arrange();
+      const { req, answer } = browser(consolePort, { length: 1048576 });
+      let closed = false;
+      req.on('error', () => undefined);
+      req.on('close', () => (closed = true));
+      req.write(Buffer.alloc(1024, 3));
+      expect((await answer).status).toBe(status);
+      await until(() => closed, 'the connection was closed after the discard deadline');
+    },
+    8000,
+  );
+
+  it('a file that passes the ceiling mid-stream is answered 413 and the rest is still read (breaks if the parser stays piped and stops the flow)', async () => {
+    await start(undefined, { image_request_max_bytes: 65536 });
+    const socket = new Promise((resolve) => consoleServer.once('connection', resolve));
+    const { req, answer, head, tail } = browser(consolePort);
+    req.on('error', () => undefined);
+    req.write(head());
+    req.end(Buffer.concat([Buffer.alloc(32 * 1048576, 7), Buffer.from(tail)]));
+    expect((await answer).status).toBe(413);
+    const serverSide = await socket;
+    await until(() => serverSide.bytesRead >= 32 * 1048576, 'the console read the whole file');
+  }, 8000);
+
+  it('an upload refused while the file is still unread (the BFF cannot be reached) is still read to its end (breaks if the parser stays piped and stops the flow)', async () => {
+    const closed = net.createServer();
+    const port = await listen(closed);
+    await new Promise((resolve) => closed.close(resolve));
+    process.env.AUDITTRACE_BFF_BASE_URL = `http://127.0.0.1:${port}`;
+    const socket = new Promise((resolve) => consoleServer.once('connection', resolve));
+    const { req, answer, head, tail } = browser(consolePort);
+    req.on('error', () => undefined);
+    req.write(head());
+    req.end(Buffer.concat([Buffer.alloc(32 * 1048576, 7), Buffer.from(tail)]));
+    expect(await answer).toEqual({ status: 502, body: { code: 'upstream_unavailable' } });
+    const serverSide = await socket;
+    await until(() => serverSide.bytesRead >= 32 * 1048576, 'the console read the whole file');
   }, 8000);
 });

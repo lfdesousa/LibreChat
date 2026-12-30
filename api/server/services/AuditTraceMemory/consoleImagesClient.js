@@ -37,10 +37,13 @@ class UploadNotWhole extends Error {
  * `inboundEnded` resolves, so a file that was cut off, was over the ceiling, or was followed by
  * anything else never reaches the BFF as a complete upload.
  */
-async function* onePartBody({ boundary, stream, contentType, inboundEnded }) {
+async function* onePartBody({ boundary, file, inboundEnded }) {
+  /** Sent before the file is known, so that the BFF is reading while the browser is still due. */
+  yield Buffer.from(`--${boundary}\r\n`);
+  const { stream, contentType } = await file;
   const type = PLAIN_TYPE.test(contentType ?? '') ? contentType : FALLBACK_TYPE;
   yield Buffer.from(
-    `--${boundary}\r\nContent-Disposition: form-data; name="${PART_FIELD}"; ` +
+    `Content-Disposition: form-data; name="${PART_FIELD}"; ` +
       `filename="${PART_FILENAME}"\r\nContent-Type: ${type}\r\n\r\n`,
   );
   for await (const piece of stream) {
@@ -150,7 +153,9 @@ const requireToken = (token) => {
 /**
  * @param {object} params
  * @param {string|null|undefined} params.token - the user's access token, read off the session.
- * @param {import('stream').Readable} params.stream - the file, as it arrives from the browser.
+ * @param {import('stream').Readable} [params.stream] - the file, as it arrives from the browser.
+ * @param {Promise<{stream: import('stream').Readable, contentType?: string}>} [params.file] - in
+ *   place of `stream` and `contentType`, for a file that has not started to arrive yet.
  * @param {Promise<void>} [params.inboundEnded] - resolves when the browser's request ended as
  *   exactly one whole file; rejects otherwise. The body is closed only after it.
  * @param {AbortSignal} [params.signal] - aborts the BFF request (the browser went away).
@@ -158,10 +163,11 @@ const requireToken = (token) => {
  * @returns {Promise<{status: number, items: unknown[]}>} a 202 or a 422 item list, unchanged.
  * @throws {ConsoleImageRefusal} every other outcome.
  */
-async function uploadConsoleImage({ token, stream, contentType, inboundEnded, signal }) {
+async function uploadConsoleImage({ token, stream, contentType, file, inboundEnded, signal }) {
   requireToken(token);
   const boundary = `ir1-${crypto.randomUUID()}`;
-  const body = Readable.from(onePartBody({ boundary, stream, contentType, inboundEnded }), {
+  const part = file ?? { stream, contentType };
+  const body = Readable.from(onePartBody({ boundary, file: part, inboundEnded }), {
     objectMode: false,
   });
 
